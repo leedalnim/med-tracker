@@ -991,11 +991,12 @@ input, select {
 .dp-row {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 8px;
   margin-bottom: 10px;
 }
 .dp-row label {
-  flex: 0 0 40px;   /* '약'과 '시각'을 같은 자리에서 시작시킨다 */
+  /* '시각' 두 글자에 맞춘 폭 — 두 행의 입력칸이 같은 자리에서 시작한다 */
+  flex: 0 0 28px;
   margin-bottom: 0;
 }
 .dp-row .in-wrap { flex: 1; min-width: 0; }
