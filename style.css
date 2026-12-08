@@ -973,6 +973,23 @@ input, select {
 .dp-right { display: flex; align-items: center; gap: 8px; flex: none; }
 .dose-row .d-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dp-empty { color: var(--text-dim); font-size: 13px; padding: 14px 2px 6px; }
+/* 달력 날짜 패널에서 이 날짜로 복용 기록 추가 */
+.dp-add-btn {
+  display: block;
+  width: 100%;
+  margin-top: 10px;
+  padding: 12px 0;
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--accent);
+  background: var(--accent-soft);
+  border: 0;
+  border-radius: var(--radius-sm);
+}
+.dp-add { margin-top: 14px; }
+/* 폼 안에서는 칸 사이를 좁혀 패널이 길어지지 않게 한다 */
+.dp-add .form-field { margin-bottom: 12px; }
+.dp-add .form-actions { margin-top: 4px; }
 
 /* ===== 폼 ===== */
 .form-field { margin-bottom: 18px; }

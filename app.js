@@ -3,7 +3,7 @@
   'use strict';
 
   // 화면에 표시할 버전 — sw.js의 CACHE_NAME과 같이 올릴 것
-  var APP_VERSION = 'v121';
+  var APP_VERSION = 'v122';
 
   /* ===== 확대(줌) 차단 — 더블탭 + 핀치(iOS 포함) ===== */
   ['gesturestart', 'gesturechange', 'gestureend'].forEach(function (ev) {
@@ -1003,6 +1003,7 @@
     state.timeEdit = null;
     state.periodAdd = false;
     state.doseAdd = false;
+    state.calDoseAdd = false;   // 달력 날짜 패널의 '복용 기록 추가' 폼
     state.sortMode = false; // 다른 화면으로 이동하면 정렬 모드 해제
     state.sortIds = null;
     state.histMonth = 'all'; // 복용 내역 보기 상태도 초기화
@@ -1984,17 +1985,20 @@
     document.getElementById('cal-prev').addEventListener('click', function () {
       state.calM--;
       if (state.calM < 0) { state.calM = 11; state.calY--; }
+      state.calDoseAdd = false;
       renderCalendar();
     });
     document.getElementById('cal-next').addEventListener('click', function () {
       state.calM++;
       if (state.calM > 11) { state.calM = 0; state.calY++; }
+      state.calDoseAdd = false;
       renderCalendar();
     });
     app.querySelectorAll('[data-day]').forEach(function (btn) {
       btn.addEventListener('click', function () {
         state.selKey = btn.getAttribute('data-day');
         state.timeEdit = null;
+        state.calDoseAdd = false;  // 다른 날짜를 고르면 열어둔 폼은 닫는다
         renderCalendar();
       });
     });
@@ -2058,6 +2062,31 @@
         }
       });
     }
+
+    // 이 날짜로 복용 기록 추가 — 미래 날짜엔 버튼을 아예 두지 않는다
+    // (눌리지 않는 버튼을 보여주지 않기 위해)
+    if (meds.length && key <= todayKey()) {
+      if (state.calDoseAdd) {
+        var optHtml = meds.map(function (mm) {
+          return '<option value="' + esc(mm.id) + '">' + esc(mm.name) + '</option>';
+        }).join('');
+        html +=
+          '<div class="dp-add">' +
+            '<div class="form-field"><label for="cda-med">약</label>' +
+              '<select id="cda-med">' + optHtml + '</select></div>' +
+            '<div class="form-field"><label for="cda-time">시각</label>' +
+              '<input id="cda-time" type="time" value="' + timeInputValue(Date.now()) + '"></div>' +
+            '<p class="form-error" id="cda-error"></p>' +
+            '<div class="form-actions">' +
+              '<button class="pill-btn secondary" id="cda-cancel">취소</button>' +
+              '<button class="pill-btn" id="cda-save">기록 추가</button>' +
+            '</div>' +
+          '</div>';
+      } else {
+        html += '<button class="text-btn dp-add-btn" id="cal-dose-add">+ 복용 기록 추가</button>';
+      }
+    }
+
     html += '</section>';
     return html;
   }
@@ -2077,6 +2106,38 @@
         renderCalendar();
       });
     }
+    var calAdd = document.getElementById('cal-dose-add');
+    if (calAdd) {
+      calAdd.addEventListener('click', function () {
+        state.calDoseAdd = true;
+        state.timeEdit = null;
+        renderCalendar();
+      });
+    }
+    var cdaCancel = document.getElementById('cda-cancel');
+    if (cdaCancel) {
+      cdaCancel.addEventListener('click', function () {
+        state.calDoseAdd = false;
+        renderCalendar();
+      });
+    }
+    var cdaSave = document.getElementById('cda-save');
+    if (cdaSave) {
+      cdaSave.addEventListener('click', function () {
+        var medId = document.getElementById('cda-med').value;
+        var timeVal = document.getElementById('cda-time').value;
+        var errEl = document.getElementById('cda-error');
+        function fail(msg) { errEl.textContent = msg; errEl.style.display = 'block'; }
+        if (!medId) { fail('약을 선택해 주세요.'); return; }
+        if (!timeVal) { fail('시각을 입력해 주세요.'); return; }
+        var ts = combineDateTime(state.selKey, timeVal);
+        if (ts > Date.now()) { fail('미래 시각으로는 기록할 수 없어요.'); return; }
+        addDoseAt(medId, ts);
+        state.calDoseAdd = false;
+        renderCalendar();
+      });
+    }
+
     app.querySelectorAll('.day-panel .row-swipe').forEach(function (wrap) { attachSwipe(wrap, 140, null, true); });
     app.querySelectorAll('[data-dp-edit]').forEach(function (btn) {
       btn.addEventListener('click', function () {
