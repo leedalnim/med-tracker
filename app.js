@@ -3,7 +3,7 @@
   'use strict';
 
   // 화면에 표시할 버전 — sw.js의 CACHE_NAME과 같이 올릴 것
-  var APP_VERSION = 'v123';
+  var APP_VERSION = 'v124';
 
   /* ===== 확대(줌) 차단 — 더블탭 + 핀치(iOS 포함) ===== */
   ['gesturestart', 'gesturechange', 'gestureend'].forEach(function (ev) {
@@ -2072,20 +2072,19 @@
         }).join('');
         html +=
           '<div class="dp-add">' +
-            '<div class="dp-add-grid">' +
-              '<div class="form-field"><label for="cda-med">약</label>' +
-                '<span class="in-wrap">' +
-                  '<select id="cda-med">' + optHtml + '</select>' +
-                  // select는 appearance:none이라 기본 화살표가 없다 — 직접 붙인다
-                  '<span class="in-ico">' + ICON.chevron + '</span>' +
-                '</span></div>' +
-              '<div class="form-field"><label for="cda-time">시각</label>' +
-                '<span class="in-wrap">' +
-                  '<input id="cda-time" type="time" value="' + timeInputValue(Date.now()) + '">' +
-                  // 사파리는 시각 입력에 아이콘을 그려주지 않는다
-                  '<span class="in-ico">' + ICON.clock + '</span>' +
-                '</span></div>' +
-            '</div>' +
+            // 라벨을 왼쪽에 두고 입력칸이 남은 폭을 다 쓰게 한다 (약 이름이 잘리지 않도록)
+            '<div class="form-field dp-row"><label for="cda-med">약</label>' +
+              '<span class="in-wrap">' +
+                '<select id="cda-med">' + optHtml + '</select>' +
+                // select는 appearance:none이라 기본 화살표가 없다 — 직접 붙인다
+                '<span class="in-ico">' + ICON.chevron + '</span>' +
+              '</span></div>' +
+            '<div class="form-field dp-row"><label for="cda-time">시각</label>' +
+              '<span class="in-wrap">' +
+                '<input id="cda-time" type="time" value="' + timeInputValue(Date.now()) + '">' +
+                // 사파리는 시각 입력에 아이콘을 그려주지 않는다
+                '<span class="in-ico">' + ICON.clock + '</span>' +
+              '</span></div>' +
             '<p class="form-error" id="cda-error"></p>' +
             '<div class="form-actions">' +
               '<button class="pill-btn secondary" id="cda-cancel">취소</button>' +

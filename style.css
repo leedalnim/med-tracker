@@ -987,14 +987,18 @@ input, select {
   border-radius: var(--radius-sm);
 }
 .dp-add { margin-top: 14px; }
-/* 약과 시각을 한 줄에 나란히 */
-.dp-add-grid {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 10px;
-  margin-bottom: 12px;
+/* 라벨 왼쪽, 입력칸 오른쪽 — 입력칸이 남은 폭을 다 써서 약 이름이 덜 잘린다 */
+.dp-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 10px;
 }
-.dp-add-grid .form-field { margin-bottom: 0; min-width: 0; }
+.dp-row label {
+  flex: 0 0 40px;   /* '약'과 '시각'을 같은 자리에서 시작시킨다 */
+  margin-bottom: 0;
+}
+.dp-row .in-wrap { flex: 1; min-width: 0; }
 .dp-add .form-actions { margin-top: 4px; }
 /* 입력칸 오른쪽 안쪽에 아이콘을 얹는다 (탭은 입력칸이 받도록 pointer-events 없음) */
 .in-wrap { position: relative; display: block; }
@@ -1008,8 +1012,16 @@ input, select {
   pointer-events: none;
 }
 .in-ico .lucide { width: 16px; height: 16px; }
-.in-wrap input,
-.in-wrap select { padding-right: 34px; }
+/* .form-field input/select 쪽이 명시도가 높아 shorthand padding으로 덮어쓴다 —
+   아이콘 자리를 비우려면 이쪽 명시도를 더 올려야 한다 */
+.form-field .in-wrap input,
+.form-field .in-wrap select { padding-right: 38px; }
+/* 긴 약 이름은 하드 컷 대신 말줄임으로 (select에도 적용된다) */
+.form-field .in-wrap select {
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  overflow: hidden;
+}
 /* 크로미움이 그리는 기본 시계 아이콘은 숨기고 위 아이콘 하나만 보이게 */
 .in-wrap input[type="time"]::-webkit-calendar-picker-indicator { opacity: 0; }
 
