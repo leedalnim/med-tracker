@@ -987,9 +987,31 @@ input, select {
   border-radius: var(--radius-sm);
 }
 .dp-add { margin-top: 14px; }
-/* 폼 안에서는 칸 사이를 좁혀 패널이 길어지지 않게 한다 */
-.dp-add .form-field { margin-bottom: 12px; }
+/* 약과 시각을 한 줄에 나란히 */
+.dp-add-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+.dp-add-grid .form-field { margin-bottom: 0; min-width: 0; }
 .dp-add .form-actions { margin-top: 4px; }
+/* 입력칸 오른쪽 안쪽에 아이콘을 얹는다 (탭은 입력칸이 받도록 pointer-events 없음) */
+.in-wrap { position: relative; display: block; }
+.in-ico {
+  position: absolute;
+  right: 12px;
+  top: 50%;
+  transform: translateY(-50%);
+  display: flex;
+  color: var(--text-dim);
+  pointer-events: none;
+}
+.in-ico .lucide { width: 16px; height: 16px; }
+.in-wrap input,
+.in-wrap select { padding-right: 34px; }
+/* 크로미움이 그리는 기본 시계 아이콘은 숨기고 위 아이콘 하나만 보이게 */
+.in-wrap input[type="time"]::-webkit-calendar-picker-indicator { opacity: 0; }
 
 /* ===== 폼 ===== */
 .form-field { margin-bottom: 18px; }
@@ -1018,6 +1040,14 @@ input, select {
   -webkit-appearance: none;
   appearance: none;
   display: block;
+  /* 사파리는 날짜·시각 입력의 글자를 가운데로 놓는다 — 다른 입력칸과 같이 왼쪽으로 */
+  text-align: left;
+}
+/* 사파리는 값을 이 내부 요소에 담고 거기서 가운데 정렬한다.
+   바깥 text-align만으로는 안 바뀌어서 같이 지정해야 한다. */
+.form-field input[type="date"]::-webkit-date-and-time-value,
+.form-field input[type="time"]::-webkit-date-and-time-value {
+  text-align: left;
 }
 .form-row { display: flex; gap: 12px; align-items: stretch; }
 /* 라벨이 1~2줄로 길이가 달라도 입력칸은 아래에서 정렬을 맞춤 */
