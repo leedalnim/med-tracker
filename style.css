@@ -1013,16 +1013,31 @@ input, select {
   pointer-events: none;
 }
 .in-ico .lucide { width: 16px; height: 16px; }
-/* .form-field input/select 쪽이 명시도가 높아 shorthand padding으로 덮어쓴다 —
+/* .form-field input 쪽이 명시도가 높아 shorthand padding으로 덮어쓴다 —
    아이콘 자리를 비우려면 이쪽 명시도를 더 올려야 한다 */
-.form-field .in-wrap input,
-.form-field .in-wrap select { padding-right: 38px; }
-/* 긴 약 이름은 하드 컷 대신 말줄임으로 (select에도 적용된다) */
-.form-field .in-wrap select {
-  text-overflow: ellipsis;
+.form-field .in-wrap input { padding-right: 38px; }
+
+/* 약 고르기 버튼 — 다른 입력칸과 같은 모양으로 */
+.dp-combo { flex: 1; min-width: 0; }
+.combo-btn {
+  width: 100%;
+  text-align: left;
+  background: var(--bg);
+  border: 1.5px solid var(--line);
+  border-radius: var(--radius-sm);
+  padding: 14px 44px 14px 16px;
+  font-size: 17px;
+  color: var(--text);
+}
+.combo-btn span {
+  display: block;
   white-space: nowrap;
   overflow: hidden;
+  text-overflow: ellipsis;
 }
+/* 목록이 열려 있는 동안에는 버튼도 눌린 상태로 보이게 */
+.combo-btn:active { border-color: var(--text); }
+.dp-combo .combo-caret { pointer-events: auto; }
 /* 크로미움이 그리는 기본 시계 아이콘은 숨기고 위 아이콘 하나만 보이게 */
 .in-wrap input[type="time"]::-webkit-calendar-picker-indicator { opacity: 0; }
 

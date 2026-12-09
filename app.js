@@ -3,7 +3,7 @@
   'use strict';
 
   // 화면에 표시할 버전 — sw.js의 CACHE_NAME과 같이 올릴 것
-  var APP_VERSION = 'v125';
+  var APP_VERSION = 'v126';
 
   /* ===== 확대(줌) 차단 — 더블탭 + 핀치(iOS 포함) ===== */
   ['gesturestart', 'gesturechange', 'gestureend'].forEach(function (ev) {
@@ -2068,17 +2068,21 @@
     if (meds.length && key <= todayKey()) {
       if (state.calDoseAdd) {
         var optHtml = meds.map(function (mm) {
-          return '<option value="' + esc(mm.id) + '">' + esc(mm.name) + '</option>';
+          return '<li data-med="' + esc(mm.id) + '">' + esc(mm.name) + '</li>';
         }).join('');
         html +=
           '<div class="dp-add">' +
             // 라벨을 왼쪽에 두고 입력칸이 남은 폭을 다 쓰게 한다 (약 이름이 잘리지 않도록)
-            '<div class="form-field dp-row"><label for="cda-med">약</label>' +
-              '<span class="in-wrap">' +
-                '<select id="cda-med">' + optHtml + '</select>' +
-                // select는 appearance:none이라 기본 화살표가 없다 — 직접 붙인다
-                '<span class="in-ico">' + ICON.chevron + '</span>' +
-              '</span></div>' +
+            // select를 쓰면 iOS가 하단에 자기 휠을 띄워 앱과 따로 논다 —
+            // 약 이름 칸과 같은 방식으로 목록을 직접 그린다
+            '<div class="form-field dp-row"><label>약</label>' +
+              '<div class="combo dp-combo" id="cda-combo">' +
+                '<button type="button" class="combo-btn" id="cda-btn" data-med="' + esc(meds[0].id) + '">' +
+                  '<span id="cda-name">' + esc(meds[0].name) + '</span>' +
+                '</button>' +
+                '<span class="combo-caret">' + ICON.chevron + '</span>' +
+                '<ul class="combo-list" id="cda-list" hidden>' + optHtml + '</ul>' +
+              '</div></div>' +
             '<div class="form-field dp-row"><label for="cda-time">시각</label>' +
               '<span class="in-wrap">' +
                 '<input id="cda-time" type="time" value="' + timeInputValue(Date.now()) + '">' +
@@ -2130,10 +2134,36 @@
         renderCalendar();
       });
     }
+    // 약 고르기 — 직접 그린 목록 (iOS 기본 휠을 띄우지 않으려고 select를 쓰지 않는다)
+    var cdaBtn = document.getElementById('cda-btn');
+    var cdaList = document.getElementById('cda-list');
+    if (cdaBtn && cdaList) {
+      var caret = app.querySelector('#cda-combo .combo-caret');
+      function toggleCdaList(e) {
+        e.preventDefault();
+        cdaList.hidden = !cdaList.hidden;
+      }
+      cdaBtn.addEventListener('click', toggleCdaList);
+      if (caret) caret.addEventListener('click', toggleCdaList);
+      cdaList.addEventListener('click', function (e) {
+        var li = e.target.closest('[data-med]');
+        if (!li) return;
+        cdaBtn.setAttribute('data-med', li.getAttribute('data-med'));
+        document.getElementById('cda-name').textContent = li.textContent;
+        cdaList.hidden = true;
+      });
+      document.addEventListener('click', function (e) {
+        // 폼이 닫히면 #cda-combo도 사라지므로 이 핸들러는 그냥 통과한다
+        if (document.getElementById('cda-combo') && !e.target.closest('#cda-combo')) {
+          cdaList.hidden = true;
+        }
+      });
+    }
+
     var cdaSave = document.getElementById('cda-save');
     if (cdaSave) {
       cdaSave.addEventListener('click', function () {
-        var medId = document.getElementById('cda-med').value;
+        var medId = cdaBtn ? cdaBtn.getAttribute('data-med') : '';
         var timeVal = document.getElementById('cda-time').value;
         var errEl = document.getElementById('cda-error');
         function fail(msg) { errEl.textContent = msg; errEl.style.display = 'block'; }
