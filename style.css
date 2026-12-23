@@ -300,8 +300,11 @@ input, select {
 }
 .swipe-delete {
   position: absolute;
-  top: 0; right: 0; bottom: 0;
-  width: 84px;
+  /* 카드가 84px 밀리므로, 폭 72 + 오른쪽 6 + 카드와의 간격 6 으로 나눈다.
+     폭을 84 그대로 두고 right만 주면 그만큼 왼쪽으로 밀려 카드 밑에 깔린다 */
+  top: 9px; right: 6px; bottom: 9px;
+  width: 72px;
+  border-radius: var(--radius-sm);
   background: var(--accent);
   color: #fff;
   display: flex;
@@ -331,10 +334,19 @@ input, select {
   top: 0; right: 0; bottom: 0;
   width: var(--swipe-open);
   display: flex;
+  gap: 5px;
   z-index: 2;
+  /* 왼쪽 10px은 행 내용과의 간격, 위아래 9px은 구분선과 떨어뜨리는 여백 */
+  padding: 9px 6px 9px 10px;
+  box-sizing: border-box;
+  /* 이 구조에선 행 내용이 밀리지 않고 버튼만 올라온다.
+     배경이 없으면 버튼 사이 틈으로 뒤 글자가 비친다 */
+  background: var(--card);
   transform: translateX(var(--swipe-open));  /* 평소엔 오른쪽 밖으로 숨김 */
   transition: transform 0.22s ease;
 }
+/* 달력 날짜 패널의 행은 복용 내역보다 낮다 — 위아래를 덜 빼야 버튼이 눌릴 만큼 남는다 */
+.day-panel .row-swipe .swipe-actions { padding-top: 6px; padding-bottom: 6px; }
 .row-swipe.open .swipe-actions { transform: translateX(0); }
 .row-swipe.open .swipe-content { transform: none; }  /* 콘텐츠는 고정 */
 .row-swipe .sw-act {
@@ -345,6 +357,7 @@ input, select {
   font-size: 14px;
   font-weight: 800;
   color: #fff;
+  border-radius: var(--radius-sm);
 }
 .row-swipe.single { --swipe-open: 84px; }  /* 삭제 버튼 하나만 있을 때 */
 .row-swipe .sw-act.edit { background: var(--text-dim); }
@@ -360,6 +373,10 @@ input, select {
   top: 0; right: 0; bottom: 0;
   width: var(--swipe-open);
   display: flex;
+  gap: 5px;
+  /* 왼쪽 10px은 밀려난 카드와의 간격 */
+  padding: 9px 6px 9px 10px;
+  box-sizing: border-box;
 }
 .ep-act {
   flex: 1;
@@ -369,6 +386,7 @@ input, select {
   font-size: 14px;
   font-weight: 800;
   color: #fff;
+  border-radius: var(--radius-sm);
 }
 .ep-act.edit { background: var(--text-dim); }
 .ep-act.del { background: var(--accent); }
