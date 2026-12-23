@@ -3,7 +3,7 @@
   'use strict';
 
   // 화면에 표시할 버전 — sw.js의 CACHE_NAME과 같이 올릴 것
-  var APP_VERSION = 'v130';
+  var APP_VERSION = 'v131';
 
   /* ===== 확대(줌) 차단 — 더블탭 + 핀치(iOS 포함) ===== */
   ['gesturestart', 'gesturechange', 'gestureend'].forEach(function (ev) {
@@ -1819,14 +1819,71 @@
     run(sheet, [{ offset: 0, transform: at }], { duration: 440 }, function () { el.remove(); });
   }
 
+  // 창의 뼈대: 배경 · 머리 · 여닫는 모션 · 닫는 방법들. 내용은 부르는 쪽이 채운다
+  function openShell(title, body, foot, cls) {
+    closeInput(true);
+    var el = inputEl = document.createElement('div'), fresh = true;
+    el.className = 'rec-overlay';
+    el.innerHTML = '<div class="rec-dim"></div>' +
+      '<div class="sheet rec-sheet' + (cls ? ' ' + cls : '') + '" role="dialog" aria-modal="true" aria-label="' + esc(title) + '" tabindex="-1">' +
+        '<div class="rec-top"><div class="sheet-grab"></div>' +
+          '<div class="sheet-head"><div><h3>' + esc(title) + '</h3><div class="rec-sub"></div></div>' +
+            '<button class="sheet-btn" data-close aria-label="닫기">' + ICON.close + '</button></div></div>' +
+        '<div class="sheet-body">' + body + '</div>' + (foot ? '<div class="rec-foot">' + foot + '</div>' : '') +
+      '</div>';
+    document.body.appendChild(el);
+    app.inert = true;
+    setTimeout(function () { fresh = false; }, 350); // 두 번 누른 탭이 막 열린 창을 닫지 않게
+    var sheet = el.querySelector('.sheet');
+    el.addEventListener('click', function (e) {
+      if (inputEl !== el) return;
+      if (e.target.closest('[data-close]') || (e.target.classList.contains('rec-dim') && !fresh)) closeInput();
+    });
+    el.addEventListener('keydown', function (e) { if (e.key === 'Escape') closeInput(); });
+    // 창 뒤의 화면이 따라 움직이지 않게 — 안에서 스크롤되는 곳만 빼고 막는다
+    el.addEventListener('touchmove', function (e) {
+      var body = e.target.closest('.sheet-body');
+      if (e.target.closest('.wh-col') || (body && body.scrollHeight > body.clientHeight + 1)) return;
+      if (e.cancelable) e.preventDefault();
+    }, { passive: false });
+
+    // 머리 부분을 잡아 내리면 닫힌다
+    var top = el.querySelector('.rec-top'), y0 = 0, dy = 0, lastY = 0, lastT = 0, fast = 0, drag = false;
+    top.addEventListener('pointerdown', function (e) {
+      if (e.target.closest('button')) return;
+      drag = true; y0 = lastY = e.clientY; lastT = e.timeStamp; dy = fast = 0;
+      top.setPointerCapture(e.pointerId);
+    });
+    top.addEventListener('pointermove', function (e) {
+      if (!drag) return;
+      if (e.timeStamp > lastT) fast = (e.clientY - lastY) / (e.timeStamp - lastT);
+      lastY = e.clientY; lastT = e.timeStamp;
+      dy = Math.max(0, e.clientY - y0);
+      sheet.style.transform = dy ? 'translateY(' + dy + 'px)' : '';
+    });
+    ['pointerup', 'pointercancel'].forEach(function (ev) {
+      top.addEventListener(ev, function () {
+        if (!drag || inputEl !== el) return;
+        drag = false;
+        if (dy > 110 || (dy > 12 && fast > 0.5)) { closeInput(); return; }
+        sheet.style.transform = '';
+        if (dy && !still()) run(sheet, [{ offset: 0, transform: 'translateY(' + dy + 'px)' }], { duration: 420 });
+      });
+    });
+
+    sheet.focus({ preventScroll: true });
+    if (!still()) {
+      run(el.querySelector('.rec-dim'), [{ offset: 0, opacity: 0 }], { duration: 360, easing: 'ease' });
+      run(sheet, [{ offset: 0, transform: 'translateY(100%)' }], { duration: 580 });
+    }
+    return el;
+  }
+
   /* o: { title, sub(v), v, chips:[{id,name}], pick(v, 바뀐 값 이름), time, days, dateLabel, marks,
           label(v), stop(v), onSave(v), onDelete }
      v: { chip, key, h, m, days } — 쓰는 것만 넣으면 그 칸만 나온다. days는 고를 수 있는 가장 긴 기간 */
   function openInput(o) {
-    closeInput(true);
     var v = o.v, today = todayKey(), touched = false, calOpen = false, calMonth = null;
-    var el = inputEl = document.createElement('div'), fresh = true;
-    el.className = 'rec-overlay';
     var row = function (kind, label, prev, next, prevName, nextName) {
       return '<div class="rec-row" data-row="' + kind + '">' +
         '<button data-step="-1" aria-label="' + prevName + '">' + prev + '</button>' +
@@ -1835,12 +1892,7 @@
         (kind === 'key' ? '</button>' : '</div>') +
         '<button data-step="1" aria-label="' + nextName + '">' + next + '</button></div>';
     };
-    el.innerHTML = '<div class="rec-dim"></div>' +
-      '<div class="sheet rec-sheet" role="dialog" aria-modal="true" aria-label="' + esc(o.title) + '" tabindex="-1">' +
-        '<div class="rec-top"><div class="sheet-grab"></div>' +
-          '<div class="sheet-head"><div><h3>' + esc(o.title) + '</h3><div class="rec-sub"></div></div>' +
-            '<button class="sheet-btn" data-close aria-label="닫기">' + ICON.close + '</button></div></div>' +
-        '<div class="sheet-body">' +
+    var el = openShell(o.title,
           (o.chips ? '<div class="rec-chips">' + o.chips.map(function (c) {
             return '<button data-pick="' + esc(c.id) + '">' + esc(c.name) + '</button>';
           }).join('') + '</div>' : '') +
@@ -1850,17 +1902,11 @@
               '<div class="wh-half"><div class="wh-col" data-wh="h" role="spinbutton" tabindex="0" aria-label="시" aria-valuemin="0" aria-valuemax="23"></div><span>시</span></div>' +
               '<div class="wh-half"><div class="wh-col" data-wh="m" role="spinbutton" tabindex="0" aria-label="분" aria-valuemin="0" aria-valuemax="59"></div><span>분</span></div>' +
             '</div>' : '') + '</div>' +
-          (o.days ? row('days', '기간', '−', '+', '하루 줄이기', '하루 늘리기') : '') +
-        '</div>' +
-        '<div class="rec-foot">' +
+          (o.days ? row('days', '기간', '−', '+', '하루 줄이기', '하루 늘리기') : ''),
           (o.onDelete ? '<button class="rec-del">삭제</button>' : '') +
-          '<button class="pill-btn rec-save"></button></div>' +
-      '</div>';
-    document.body.appendChild(el);
-    app.inert = true;
-    setTimeout(function () { fresh = false; }, 350); // 두 번 누른 탭이 막 열린 창을 닫지 않게
+          '<button class="pill-btn rec-save"></button>');
     var $ = function (s) { return el.querySelector(s); };
-    var sheet = $('.sheet'), swap = $('.rec-swap'), cal = $('.rec-cal'), wheel = $('.wheel'), save = $('.rec-save');
+    var swap = $('.rec-swap'), cal = $('.rec-cal'), wheel = $('.wheel'), save = $('.rec-save');
 
     function paint() { // 고른 값에 맞춰 글자와 버튼만 고친다
       $('.rec-sub').textContent = o.sub(v);
@@ -2005,8 +2051,6 @@
     el.addEventListener('click', function (e) {
       if (inputEl !== el) return;
       var t = e.target.closest('button') || e.target;
-      if (t.classList.contains('rec-dim')) { if (!fresh) closeInput(); return; }
-      if (t.hasAttribute('data-close')) { closeInput(); return; }
       if (t.hasAttribute('data-pick')) {
         v.chip = t.getAttribute('data-pick');
         if (o.usual) setTime(o.usual(v));
@@ -2030,45 +2074,8 @@
         else paint();
       }
     });
-    el.addEventListener('keydown', function (e) { if (e.key === 'Escape') closeInput(); });
-    // 창 뒤의 화면이 따라 움직이지 않게 — 안에서 스크롤되는 곳만 빼고 막는다
-    el.addEventListener('touchmove', function (e) {
-      var body = e.target.closest('.sheet-body');
-      if (e.target.closest('.wh-col') || (body && body.scrollHeight > body.clientHeight + 1)) return;
-      if (e.cancelable) e.preventDefault();
-    }, { passive: false });
-
-    // 머리 부분을 잡아 내리면 닫힌다
-    var top = $('.rec-top'), y0 = 0, dy = 0, lastY = 0, lastT = 0, fast = 0, drag = false;
-    top.addEventListener('pointerdown', function (e) {
-      if (e.target.closest('button')) return;
-      drag = true; y0 = lastY = e.clientY; lastT = e.timeStamp; dy = fast = 0;
-      top.setPointerCapture(e.pointerId);
-    });
-    top.addEventListener('pointermove', function (e) {
-      if (!drag) return;
-      if (e.timeStamp > lastT) fast = (e.clientY - lastY) / (e.timeStamp - lastT);
-      lastY = e.clientY; lastT = e.timeStamp;
-      dy = Math.max(0, e.clientY - y0);
-      sheet.style.transform = dy ? 'translateY(' + dy + 'px)' : '';
-    });
-    ['pointerup', 'pointercancel'].forEach(function (ev) {
-      top.addEventListener(ev, function () {
-        if (!drag || inputEl !== el) return;
-        drag = false;
-        if (dy > 110 || (dy > 12 && fast > 0.5)) { closeInput(); return; }
-        sheet.style.transform = '';
-        if (dy && !still()) run(sheet, [{ offset: 0, transform: 'translateY(' + dy + 'px)' }], { duration: 420 });
-      });
-    });
-
     if (o.time) { makeWheel('h', 24); makeWheel('m', 60); }
     paint();
-    sheet.focus({ preventScroll: true });
-    if (!still()) {
-      run($('.rec-dim'), [{ offset: 0, opacity: 0 }], { duration: 360, easing: 'ease' });
-      run(sheet, [{ offset: 0, transform: 'translateY(100%)' }], { duration: 580 });
-    }
   }
 
   function hmText(v) { return v.h + '시 ' + v.m + '분'; }
@@ -3658,6 +3665,70 @@
 
   }
 
+  /* ===== 약 고르기 창 =====
+     자주 찾는 약과 기본 목록에서 고르거나, 없는 약은 쓴 이름 그대로 쓴다 */
+  function openNamePicker(now, onPick, onType) {
+    var favs = getFavorites(), all = comboList();
+    var el = openShell('약 고르기', '<div class="np-list"></div>', '', 'np-sheet');
+    el.querySelector('.rec-top').insertAdjacentHTML('afterend',
+      '<div class="np-find">' + ICON.search +
+        '<input type="text" autocomplete="off" autocorrect="off" spellcheck="false" enterkeyhint="done" aria-label="약 이름" ' +
+          'placeholder="이름 검색 또는 직접 입력" value="' + esc(now) + '">' +
+        '<button aria-label="지우기">' + ICON.close + '</button></div>');
+    var input = el.querySelector('.np-find input'), clear = el.querySelector('.np-find button');
+    var list = el.querySelector('.np-list'), body = el.querySelector('.sheet-body'), typed = false;
+
+    function rowHtml(c, i) {
+      var sub = c.type === 'check' ? '복용 체크' : c.intervalHours + '시간마다' + (c.maxPerDay ? ' · 하루 ' + c.maxPerDay + c.unit : '');
+      return '<button class="np-row" data-np="' + i + '"><span><b>' + (i < favs.length ? '<i>★</i> ' : '') + esc(c.name) + '</b>' +
+        '<small>' + esc(sub) + '</small></span>' + ICON.chevronR + '</button>';
+    }
+    function draw() { // 이미 있던 이름은 고치기 전까지 검색어로 치지 않는다
+      var q = typed ? input.value.trim() : '', f = q.toLowerCase(), group = ['', ''], same = false;
+      all.forEach(function (c, i) {
+        if (f && c.name.toLowerCase().indexOf(f) < 0) return;
+        if (c.name === q) same = true;
+        group[i < favs.length ? 0 : 1] += rowHtml(c, i);
+      });
+      list.innerHTML = ['자주 찾는 약', '기본 목록'].map(function (t, g) {
+        return group[g] ? '<div class="np-lab">' + t + '</div><div class="np-card">' + group[g] + '</div>' : '';
+      }).join('') +
+        (q && !same ? '<div class="np-card np-own"><button class="np-row" data-own><span><b>‘' + esc(q) + '’ 그대로 쓰기</b>' +
+          '<small>목록에 없는 이름이에요</small></span>' + ICON.plus + '</button></div>' : '');
+      clear.hidden = !input.value;
+    }
+    function own() {
+      var q = input.value.trim();
+      if (!q) return;
+      closeInput();
+      if (q !== now) onType(q);
+    }
+    input.addEventListener('input', function () { typed = true; body.scrollTop = 0; draw(); });
+    input.addEventListener('keydown', function (e) {
+      if (e.key !== 'Enter' || e.isComposing) return;
+      e.preventDefault();
+      own();
+    });
+    clear.addEventListener('click', function () { input.value = ''; typed = true; draw(); input.focus(); });
+    list.addEventListener('click', function (e) {
+      if (inputEl !== el) return;
+      var b = e.target.closest('.np-row');
+      if (!b) return;
+      if (b.hasAttribute('data-own')) { own(); return; }
+      closeInput();
+      onPick(all[Number(b.getAttribute('data-np'))]);
+    });
+    // 목록을 굴리면 키보드를 내리고, 키보드가 떠 있는 동안엔 가려진 만큼 더 굴릴 수 있게
+    body.addEventListener('touchmove', function () { input.blur(); }, { passive: true });
+    var vv = window.visualViewport;
+    function room() {
+      if (inputEl !== el) { vv.removeEventListener('resize', room); return; }
+      body.style.paddingBottom = Math.max(0, window.innerHeight - vv.height) + 'px';
+    }
+    if (vv) vv.addEventListener('resize', room);
+    draw();
+  }
+
   /* ===== 약 추가/수정 폼 ===== */
   function renderMedForm() {
     app.className = 'no-nav';
@@ -3667,26 +3738,12 @@
     var favMode = !!state.favMode;
     // 수정·자주찾는약추가에선 기록 방식 토글 없이 '간격 유무'로 타입 자동 판단(간격 있으면 트래킹, 비우면 매일 체크)
     var inferMode = editing || favMode;
-    var CATALOG = comboList(); // 자주 찾는 약(맨 위) + 기본 목록
-    var favCount = getFavorites().length; // 앞쪽 favCount개가 '자주 찾는 약'
 
-    // 약 이름: 직접 만든 콤보(검색 + 목록 선택). datalist가 iOS에서 안 뜨는 문제 대응
+    // 약 이름: 누르면 '약 고르기' 창이 올라온다
     var nameFieldHtml =
       '<div class="form-field">' +
-        '<label for="f-name">약 이름</label>' +
-        '<div class="combo" id="name-combo">' +
-          '<input id="f-name" type="text" autocomplete="off" ' +
-            'placeholder="약 이름 검색 또는 직접 입력" value="' + (editing ? esc(editing.name) : '') + '">' +
-          '<button type="button" class="combo-caret" id="name-caret" aria-label="약 목록 열기">' + ICON.chevron + '</button>' +
-          '<ul class="combo-list" id="name-list" hidden>' +
-            CATALOG.map(function (c, i) {
-              var isFav = i < favCount;
-              return '<li data-cat="' + i + '"' + (isFav ? ' class="fav"' : '') + '>' +
-                (isFav ? '<span class="fav-star">★</span>' : '') + esc(c.name) + '</li>';
-            }).join('') +
-          '</ul>' +
-        '</div>' +
-        (editing ? '' : '<p class="form-hint">목록에서 고르면 간격·최대치·단위가 자동 입력돼요. 없는 약은 그냥 이름을 입력하세요.</p>') +
+        '<label id="name-lab">약 이름</label>' +
+        '<button type="button" class="name-btn" id="f-name" aria-labelledby="name-lab f-name"></button>' +
       '</div>';
 
     // 단위: 직접 입력 대신 선택
@@ -3753,12 +3810,17 @@
     });
     applyTypeUI();
 
-    // 약 이름 콤보: 목록 선택/검색 + 직접 입력
-    var nameInput = document.getElementById('f-name');
-    var nameList = document.getElementById('name-list');
-    var nameCaret = document.getElementById('name-caret');
+    // 약 이름: 고르면 나머지 칸이 채워지고, 직접 쓰면 이름만 바뀐다
+    var nameBtn = document.getElementById('f-name'), nameVal = editing ? editing.name : '', filled = false;
+    function setName(v) {
+      nameVal = v;
+      nameBtn.classList.toggle('empty', !v);
+      nameBtn.innerHTML = (v ? '' : ICON.search) + '<span>' + esc(v || '약 고르기') + '</span>' + ICON.chevronR;
+    }
+    setName(nameVal);
     function fillFromCatalog(c) {
-      nameInput.value = c.name;
+      setName(c.name);
+      filled = true;
       document.getElementById('f-interval').value = c.intervalHours != null ? c.intervalHours : '';
       document.getElementById('f-max').value = c.maxPerDay != null ? c.maxPerDay : '';
       var unitSel = document.getElementById('f-unit');
@@ -3768,42 +3830,22 @@
       unitSel.value = c.unit;
       setType(c.type || 'interval');
     }
-    function renderNameList(filter) {
-      var f = (filter || '').trim().toLowerCase();
-      var any = false;
-      [].forEach.call(nameList.children, function (li) {
-        var nm = CATALOG[Number(li.getAttribute('data-cat'))].name.toLowerCase();
-        var show = !f || nm.indexOf(f) >= 0;
-        li.hidden = !show;
-        if (show) any = true;
+    ['f-interval', 'f-max'].forEach(function (id) {
+      document.getElementById(id).addEventListener('input', function () { filled = false; });
+    });
+    nameBtn.addEventListener('click', function () {
+      openNamePicker(nameVal, fillFromCatalog, function (v) {
+        setName(v);
+        // 앞서 고른 약의 간격·최대가 다른 약에 그대로 남지 않게 비운다 (직접 고친 값은 둔다)
+        if (filled && !editing) { document.getElementById('f-interval').value = ''; document.getElementById('f-max').value = ''; }
+        filled = false;
       });
-      nameList.hidden = !any;
-    }
-    nameCaret.addEventListener('click', function (e) {
-      e.preventDefault();
-      if (nameList.hidden) { renderNameList(''); } else { nameList.hidden = true; }
-    });
-    nameInput.addEventListener('focus', function () { renderNameList(nameInput.value); });
-    nameInput.addEventListener('input', function () {
-      renderNameList(nameInput.value);
-      var c = CATALOG.find(function (m) { return m.name === nameInput.value; });
-      if (c) fillFromCatalog(c); // 이름이 정확히 일치하면 자동 입력
-    });
-    nameList.addEventListener('click', function (e) {
-      var li = e.target.closest('[data-cat]');
-      if (!li) return;
-      fillFromCatalog(CATALOG[Number(li.getAttribute('data-cat'))]);
-      nameList.hidden = true;
-    });
-    document.addEventListener('click', function (e) {
-      var combo = document.getElementById('name-combo');
-      if (combo && !e.target.closest('#name-combo')) nameList.hidden = true;
     });
 
     document.getElementById('back').addEventListener('click', backFromForm);
     document.getElementById('cancel').addEventListener('click', backFromForm);
     document.getElementById('save').addEventListener('click', function () {
-      var name = document.getElementById('f-name').value.trim();
+      var name = nameVal.trim();
       var interval = parseFloat(document.getElementById('f-interval').value);
       var maxRaw = document.getElementById('f-max').value;
       var max = parseInt(maxRaw, 10);
@@ -3822,7 +3864,7 @@
       // 수정·간단추가에선 간격 유무로 방식 자동 판단(간격 있으면 트래킹, 비우면 매일 체크)
       var effType = inferMode ? (interval > 0 ? 'interval' : 'check') : curType;
 
-      if (!name) { fail('약 이름을 검색하거나 직접 입력해 주세요.', 'f-name'); return; }
+      if (!name) { fail('약 이름을 골라 주세요.', 'f-name'); return; }
       if (effType === 'interval') {
         if (!(interval > 0)) { fail('최소 간격(시간)을 입력해 주세요.', 'f-interval'); return; }
         if (!(max > 0)) { fail('1일 최대 개수를 입력해 주세요.', 'f-max'); return; }
@@ -3905,6 +3947,8 @@
       '<polygon points="12 2 15.1 8.6 22 9.3 17 14.1 18.2 21 12 17.8 5.8 21 7 14.1 2 9.3 8.9 8.6"/></svg>',
     bell: lucide('<path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.7 21a2 2 0 0 1-3.4 0"/>'),
     chevronR: lucide('<path d="m9 18 6-6-6-6"/>'),
+    search: lucide('<circle cx="11" cy="11" r="7"/><path d="m20 20-3.8-3.8"/>'),
+    plus: lucide('<path d="M12 5v14"/><path d="M5 12h14"/>'),
     close: lucide('<path d="M18 6 6 18"/><path d="m6 6 12 12"/>'),
     clock: lucide('<circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/>')
   };
@@ -3967,7 +4011,8 @@
 
   // 탭 복귀 시 화면 갱신 (자정 넘김·백그라운드 경과 반영) + 밀린 백업 올리기
   document.addEventListener('visibilitychange', function () {
-    if (!document.hidden) { render(); cloudCatchUp(); ensurePushRegistered(); if (notifOn()) syncAlarms(); }
+    // 약 추가·수정 중이면 다시 그리지 않는다 — 다른 앱에 다녀와도 쓰던 내용이 남게
+    if (!document.hidden) { if (state.screen !== 'medForm') render(); cloudCatchUp(); ensurePushRegistered(); if (notifOn()) syncAlarms(); }
   });
   // 인터넷이 돌아오면, 앱을 켤 때 못 올린 게 있으면 자동으로 다시 시도
   window.addEventListener('online', function () { cloudCatchUp(); ensurePushRegistered(); if (notifOn()) syncAlarms(); });
