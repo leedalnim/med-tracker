@@ -3,7 +3,7 @@
   'use strict';
 
   // 화면에 표시할 버전 — sw.js의 CACHE_NAME과 같이 올릴 것
-  var APP_VERSION = 'v127';
+  var APP_VERSION = 'v128';
 
   /* ===== 확대(줌) 차단 — 더블탭 + 핀치(iOS 포함) ===== */
   ['gesturestart', 'gesturechange', 'gestureend'].forEach(function (ev) {
@@ -987,13 +987,239 @@
     sortIds: null,                // 정렬 모드 임시 순서 (id 배열)
     periodFilter: 'all',          // 생리 기록 목록 필터: 'all'|'period'|'spotting'
     histMonth: 'all',             // 복용 내역에서 보고 있는 달 ('all' | 'YYYY-MM')
-    histLimit: 0                  // 복용 내역에 지금까지 펼친 건수 (0이면 기본값 사용)
+    histLimit: 0,                 // 복용 내역에 지금까지 펼친 건수 (0이면 기본값 사용)
+    histOpen: false,              // 상세의 '전체 기록'을 펼쳤는지
+    wkOff: 0,                     // 상세의 7일 차트를 몇 묶음 뒤로 넘겼는지 (0 = 최근 7일)
+    daySel: null,                 // 상세에서 고른 날짜 (null이면 오늘)
+    chipOpen: null,               // 달력에서 수정·삭제를 펼친 기록 id
+    cycFocus: 'per'               // 생리 주기 링에서 보는 것: 'per'|'ovu'|'fer'
   };
   var app = document.getElementById('app');
   var tickTimer = null;
 
+  /* ===== 모션 =====
+     화면은 상태가 바뀔 때마다 통째로 다시 그린다. 그대로 두면 옛 모습이 툭 사라지고
+     새 모습이 툭 나타나 딱딱하다. 그래서 다시 그리기 전후의 자리를 견주어
+       - 그대로 있는 것은 옛 자리에서 새 자리로 미끄러지고
+       - 새로 생긴 것은 스며들고, 없어진 것은 그 자리에서 흐려지게 한다.
+     data-k 이름이 같으면 '같은 것'으로 본다. 그림만 다루고 기록에는 손대지 않는다. */
+  // 스프링 곡선: 천천히 출발해 천천히 멈춘다 (z가 1에 가까울수록 튕김이 없다)
+  function springEase(z, alt) {
+    if (!(window.CSS && CSS.supports && CSS.supports('transition-timing-function', 'linear(0, 1)'))) return alt;
+    var w = 6.9 / z, wd = w * Math.sqrt(1 - z * z), pts = [];
+    for (var i = 0; i < 32; i++) {
+      var t = i / 32;
+      pts.push((1 - Math.exp(-z * w * t) * (Math.cos(wd * t) + z * w / wd * Math.sin(wd * t))).toFixed(4));
+    }
+    return 'linear(' + pts.join(', ') + ', 1)';
+  }
+  var SOFT = springEase(0.92, 'cubic-bezier(.32, .72, 0, 1)');
+  var BOUNCE = springEase(0.74, 'cubic-bezier(.34, 1.25, .64, 1)');
+  document.documentElement.style.setProperty('--soft', SOFT);
+
+  var calmQuery = window.matchMedia ? window.matchMedia('(prefers-reduced-motion: reduce)') : null;
+  function still() { return document.hidden || !app.animate || !!(calmQuery && calmQuery.matches); }
+
+  var running = [];
+  function run(el, frames, opt, done) {
+    var o = { duration: 560, easing: SOFT, fill: 'both' };
+    Object.keys(opt || {}).forEach(function (k) { o[k] = opt[k]; });
+    var item = { a: el.animate(frames, o), done: done };
+    running.push(item);
+    item.a.onfinish = function () {
+      var i = running.indexOf(item);
+      if (i >= 0) running.splice(i, 1);
+      if (done) done();
+      item.a.cancel();
+    };
+  }
+  function settle() { // 진행 중인 모션을 모두 끝낸다
+    running.splice(0).forEach(function (it) {
+      it.a.onfinish = null;
+      it.a.cancel();
+      if (it.done) it.done();
+    });
+  }
+  // 숫자로 그리는 것(링)용. step이 false를 돌려주면 멈춘다
+  function tween(ms, step) {
+    if (still()) { step(1); return; }
+    var t0 = null;
+    step(0);
+    requestAnimationFrame(function frame(t) {
+      if (t0 === null) t0 = t;
+      var k = Math.min(1, (t - t0) / ms), s = k * k * (3 - 2 * k);
+      if (step(1 - Math.pow(1 - s, 1.7)) === false) return;
+      if (k < 1) requestAnimationFrame(frame);
+    });
+  }
+
+  function comeIn(el, i, o) {
+    var kind = el.getAttribute('data-in') || 'rise', dir = o.dir || 0;
+    if (kind === 'none') return;
+    var from = { offset: 0, opacity: 0 }, opt = { duration: 520, delay: 110 + Math.min(i, 6) * 26 };
+    if (kind === 'page' && dir) {
+      from = { offset: 0, transform: 'translateX(calc(' + dir * 100 + '% + ' + dir * 40 + 'px))' };
+      opt = { duration: 640 };
+    } else if (kind === 'side' && dir) from.transform = 'translateX(' + dir * 22 + 'px)';
+    else if (kind === 'drop') { from.transform = 'translateY(-40px)'; opt = { duration: 780, delay: 240, easing: BOUNCE }; }
+    else if (kind === 'fill') { from = { offset: 0, transform: 'translateX(-101%)' }; opt = { duration: 680, delay: 160 }; }
+    else if (kind === 'lift') { from = { offset: 0, transform: 'translateY(101%)' }; opt = { duration: 720, delay: 220 }; }
+    else if (kind === 'pop') { from.transform = 'scale(.6)'; opt = { duration: 600, delay: 120, easing: BOUNCE }; }
+    else if (kind === 'roll') { from.transform = 'translateY(12px)'; opt.delay = 100; }
+    else if (kind === 'hero') { from.transform = 'scale(.95)'; opt.delay = o.logged ? 920 : 120; }
+    else if (kind === 'rise') from.transform = 'translateY(8px)';
+    run(el, [from], opt);
+  }
+  // 사라지는 것: 떼어 낸 옛 조각을 제자리에 잠깐 얹어 두고 흐린다
+  function goOut(b, host, at, o) {
+    var el = b.el, kind = el.getAttribute('data-out') || '', dir = o.dir || 0;
+    if (kind === 'none') return;
+    [el].concat([].slice.call(el.querySelectorAll('*'))).forEach(function (n) {
+      ['id', 'data-k', 'data-ink', 'data-size'].forEach(function (a) { n.removeAttribute(a); });
+    });
+    if (window.getComputedStyle(host).position === 'static') host.style.position = 'relative';
+    el.setAttribute('inert', '');
+    el.setAttribute('aria-hidden', 'true');
+    el.classList.add('ghost');
+    el.style.left = (b.x - at.x - host.clientLeft) + 'px';
+    el.style.top = (b.y - at.y - host.clientTop) + 'px';
+    el.style.width = (b.w + 0.5) + 'px'; // 반올림 때문에 글자가 줄바꿈되지 않게 반 픽셀 여유
+    el.style.height = b.h + 'px';
+    TEXT_LOOK.forEach(function (p) { el.style[p] = b.look[p]; });
+    host.appendChild(el);
+    var to = { opacity: 0 }, opt = { duration: 170, easing: 'ease-out' };
+    if (kind === 'page' && dir) {
+      to = { transform: 'translateX(calc(' + dir * -100 + '% - ' + dir * 40 + 'px))' };
+      opt = { duration: 640 };
+    } else if (kind === 'side') to.transform = 'translateX(' + dir * -14 + 'px)';
+    else if (kind === 'roll') to.transform = 'translateY(-12px)';
+    else if (kind === 'pop') to.transform = 'scale(.7)';
+    run(el, [{ opacity: b.op, transform: 'none' }, to], opt, function () { el.remove(); });
+  }
+
+  // 떼어 내면 부모에게서 물려받던 글자 모양을 잃는다. 미리 적어 두었다가 그대로 입힌다
+  var TEXT_LOOK = ['fontSize', 'fontWeight', 'letterSpacing', 'lineHeight', 'color', 'textAlign', 'whiteSpace', 'fontVariantNumeric'];
+  function upKey(el) {
+    var up = el.parentElement && el.parentElement.closest('[data-k]');
+    return up ? up.getAttribute('data-k') : '';
+  }
+  function inkOf(el) {
+    var cs = window.getComputedStyle(el);
+    var ink = { color: cs.color, backgroundColor: cs.backgroundColor, borderColor: cs.borderTopColor };
+    if (el.hasAttribute('data-ink-w')) ink.width = cs.width;
+    return ink;
+  }
+  function glide(redraw, o) {
+    o = o || {};
+    if (still()) { redraw(); return; }
+    var busy = running.length > 0, y0 = window.scrollY, was = {}, inks = {};
+    app.querySelectorAll('[data-k]').forEach(function (el) {
+      var r = el.getBoundingClientRect(), cs = window.getComputedStyle(el), look = {};
+      TEXT_LOOK.forEach(function (p) { look[p] = cs[p]; });
+      look.lineHeight = parseFloat(cs.lineHeight) / parseFloat(cs.fontSize) || cs.lineHeight; // 배수로 두어야 안쪽 글자에도 맞는다
+      was[el.getAttribute('data-k')] = {
+        el: el, up: upKey(el), x: r.left, y: r.top + y0, w: r.width, h: r.height, sx: el.scrollLeft,
+        op: busy ? Number(cs.opacity) : 1, look: look
+      };
+    });
+    app.querySelectorAll('[data-ink]').forEach(function (el) { inks[el.getAttribute('data-ink')] = inkOf(el); });
+
+    redraw();
+    settle();
+
+    var live = [], now = {}, kept = {};
+    app.querySelectorAll('[data-k]').forEach(function (el) {
+      var k = el.getAttribute('data-k'), b = was[k], size = el.getAttribute('data-size');
+      var n = { el: el, k: k, up: upKey(el), b: b, size: size };
+      if (b && b.up === n.up) {
+        kept[k] = true;
+        if (b.sx) el.scrollLeft = b.sx;
+        if (size) n.to = size === 'w' ? el.offsetWidth : el.offsetHeight;
+      }
+      live.push(n);
+    });
+    // 1) 크기부터 옛 크기로 돌려놓고 새 크기로 흐르게 한다.
+    //    높이는 아래 내용을 함께 밀고, 폭은 바깥 여백으로 상쇄해 줄바꿈이 튀지 않게 한다
+    live.forEach(function (n) {
+      if (n.to == null) return;
+      if (n.size === 'w' && Math.abs(n.b.w - n.to) > 0.5) {
+        run(n.el, [{ width: n.b.w + 'px', marginRight: (n.to - n.b.w) + 'px' }, { width: n.to + 'px', marginRight: '0px' }]);
+      } else if (n.size === 'h' && Math.abs(n.b.h - n.to) > 0.5) {
+        n.el.style.clipPath = 'inset(-9px -20px 0 -20px)';
+        run(n.el, [{ height: n.b.h + 'px' }, { height: n.to + 'px' }], null, function () { n.el.style.clipPath = ''; });
+      }
+    });
+    // 2) 그 상태에서의 자리를 잰다
+    var sy = window.scrollY;
+    live.forEach(function (n) {
+      var r = n.el.getBoundingClientRect();
+      now[n.k] = { el: n.el, x: r.left, y: r.top + sy };
+    });
+    // 3) 자리 이동 · 등장
+    var fresh = 0;
+    live.forEach(function (n) {
+      if (kept[n.k]) {
+        var a = now[n.k], pb = was[n.up], pa = now[n.up], b = n.b;
+        var dx = b.x - a.x - (n.up ? pb.x - pa.x : 0), dy = b.y - a.y - (n.up ? pb.y - pa.y : 0);
+        if (Math.abs(dx) > 0.5 || Math.abs(dy) > 0.5) run(n.el, [{ offset: 0, transform: 'translate(' + dx + 'px, ' + dy + 'px)' }]);
+        if (b.op < 0.98) run(n.el, [{ offset: 0, opacity: b.op }], { duration: 300 });
+      } else if (!n.up || kept[n.up]) comeIn(n.el, fresh++, o);
+    });
+    app.querySelectorAll('[data-ink]').forEach(function (el) {
+      var b = inks[el.getAttribute('data-ink')], a = b && inkOf(el);
+      if (!b || Object.keys(b).every(function (p) { return a[p] === b[p]; })) return;
+      b.offset = 0;
+      run(el, [b], b.width ? null : { duration: 320, easing: 'ease' });
+    });
+    // 4) 퇴장
+    Object.keys(was).forEach(function (k) {
+      var b = was[k];
+      if (kept[k] || b.el.isConnected || (b.up && !kept[b.up])) return;
+      // 얹을 자리는 '옛 부모' 기준 — 부모가 미끄러지면 함께 미끄러진다
+      var host = b.up ? now[b.up].el : app, r = app.getBoundingClientRect();
+      goOut(b, host, b.up ? was[b.up] : { x: r.left, y: r.top + sy }, o);
+    });
+    if (window.scrollY !== y0) window.scrollTo(0, y0); // 재는 사이 문서가 짧아져 밀렸으면 되돌린다
+  }
+
+  // 방금 열린 폼이 화면 밖이면 부드럽게 따라간다 (손을 대면 바로 멈춘다)
+  function follow(el) {
+    if (!el) return;
+    var nav = app.querySelector('.bottom-nav');
+    var limit = nav ? nav.getBoundingClientRect().top - 16 : window.innerHeight - 20;
+    var top = el.getBoundingClientRect().top, move = 0;
+    if (top + el.offsetHeight > limit) move = Math.min(top + el.offsetHeight - limit, top - 16);
+    else if (top < 16) move = top - 16;
+    if (Math.abs(move) < 2) return;
+    var y = window.scrollY, held = false;
+    window.addEventListener('touchstart', function () { held = true; }, { once: true, passive: true });
+    tween(620, function (e) { if (held) return false; window.scrollTo(0, y + move * e); });
+  }
+
+  // 화면에 들어올 때 한 번만 도는 모션 (다시 그릴 때는 돌지 않는다)
+  function enterScreen() {
+    settle();
+    if (still()) return;
+    var deep = state.screen === 'medDetail' || state.screen === 'period' || state.screen === 'calendar';
+    var i = 0;
+    [].forEach.call(app.children, function (el) {
+      if (el.classList.contains('bottom-nav')) return;
+      var from = { offset: 0, opacity: 0 };
+      if (deep) from.transform = 'translateY(14px)';
+      run(el, [from], { duration: deep ? 680 : 320, delay: deep ? Math.min(i++, 7) * 48 : 0, easing: deep ? SOFT : 'ease-out' });
+    });
+    if (state.screen === 'medDetail') detailIn();
+    else if (state.screen === 'calendar') calendarIn();
+    else if (state.screen === 'period') periodIn();
+  }
+
+  // 들어간 화면은 맨 위에서 시작하고, 돌아오면 보던 자리로 되돌린다
+  var DEPTH = { medDetail: 1, period: 1, medForm: 2 }, scrollMem = {};
+
   function go(screen, opts) {
     opts = opts || {};
+    var back = (DEPTH[screen] || 0) < (DEPTH[state.screen] || 0);
+    scrollMem[state.screen] = window.scrollY;
     state.screen = screen;
     if ('editMedId' in opts) state.editMedId = opts.editMedId;
     else if (screen !== 'medForm') state.editMedId = null;
@@ -1008,7 +1234,14 @@
     state.sortIds = null;
     state.histMonth = 'all'; // 복용 내역 보기 상태도 초기화
     state.histLimit = 0;
+    state.histOpen = false;
+    state.wkOff = 0;
+    state.daySel = null;
+    state.chipOpen = null;
+    state.cycFocus = 'per';
     render();
+    window.scrollTo(0, back ? scrollMem[screen] || 0 : 0);
+    enterScreen();
   }
 
   function render() {
@@ -1277,7 +1510,7 @@
   }
 
   // 부채꼴(파이) 채우기 링 SVG — 남은 비율 frac 만큼 채우되, 소진되는 경계가 12시부터 '시계방향'으로 이동
-  function pieRingSvg(frac, centerHtml) {
+  function pieShapes(frac) {
     var CX = 60, CY = 60, RR = 48, TAU = Math.PI * 2;
     frac = Math.max(0, Math.min(1, frac));
     var fill = '', arc = '';
@@ -1292,15 +1525,15 @@
       var x0 = CX + RR * Math.cos(aStart), y0 = CY + RR * Math.sin(aStart);
       var x1 = CX + RR * Math.cos(aEnd), y1 = CY + RR * Math.sin(aEnd);
       var large = frac > 0.5 ? 1 : 0;
-      fill = '<path class="pring-fill" d="M60 60 L' + x0.toFixed(1) + ' ' + y0.toFixed(1) +
-        ' A' + RR + ' ' + RR + ' 0 ' + large + ' 1 ' + x1.toFixed(1) + ' ' + y1.toFixed(1) + ' Z"></path>';
-      arc = '<path class="pring-arc" fill="none" d="M' + x0.toFixed(1) + ' ' + y0.toFixed(1) +
-        ' A' + RR + ' ' + RR + ' 0 ' + large + ' 1 ' + x1.toFixed(1) + ' ' + y1.toFixed(1) + '"></path>';
+      fill = '<path class="pring-fill" d="M60 60 L' + x0.toFixed(2) + ' ' + y0.toFixed(2) +
+        ' A' + RR + ' ' + RR + ' 0 ' + large + ' 1 ' + x1.toFixed(2) + ' ' + y1.toFixed(2) + ' Z"></path>';
+      arc = '<path class="pring-arc" fill="none" d="M' + x0.toFixed(2) + ' ' + y0.toFixed(2) +
+        ' A' + RR + ' ' + RR + ' 0 ' + large + ' 1 ' + x1.toFixed(2) + ' ' + y1.toFixed(2) + '"></path>';
     }
-    return '<svg viewBox="0 0 120 120" aria-hidden="true">' +
-        '<circle class="pring-track" cx="60" cy="60" r="' + RR + '"></circle>' +
-        fill + arc +
-      '</svg>' + (centerHtml || '');
+    return '<circle class="pring-track" cx="60" cy="60" r="' + RR + '"></circle>' + fill + arc;
+  }
+  function pieRingSvg(frac, centerHtml) {
+    return '<svg viewBox="0 0 120 120" aria-hidden="true">' + pieShapes(frac) + '</svg>' + (centerHtml || '');
   }
 
   // 체크 약 홈/상세 공통 파이 링 (중앙: 남은 H:MM)
@@ -1385,14 +1618,13 @@
       ? '<button class="pill-btn hero-log" disabled>' + ICON.pillPlus + '먹었어요</button>'
       : '<button class="pill-btn hero-log" id="detail-log">' + ICON.pillPlus + '먹었어요</button>';
     var heroCenter =
-      '<div class="hero-center">' +
         // 큰 숫자가 없는 상태('지금 복용 가능' 등)에선 이 문구가 주인공이라 크게
         '<div class="hero-label' + cls + (bigVal ? '' : ' solo') + '">' + topLabel + '</div>' +
         (bigVal ? '<div class="hero-big"' + (bigId || '') + '>' + esc(bigVal) + '</div>' : '') +
         (subLabel ? '<div class="hero-sub">' + esc(subLabel) + '</div>' : '') +
-        heroBtn +
-      '</div>';
-    return '<div class="hero-ring pie">' + pieRingSvg(frac, heroCenter) + '</div>';
+        heroBtn;
+    var sig = (s.reached ? 'max' : s.ready ? 'ready' : waiting ? 'wait' : 'near') + ':' + (s.last ? s.last.id : '');
+    return heroRingHtml(frac, sig, heroCenter);
   }
 
   function medCardHtml(med) {
@@ -1502,20 +1734,22 @@
   function attachSwipe(wrap, openPx, onTap, moveActions) {
     var content = wrap.querySelector('.swipe-content');
     var mover = moveActions ? wrap.querySelector('.swipe-actions') : content;
+    var grip = moveActions ? wrap : content; // 줄은 드러난 버튼 위를 잡고 되밀어도 닫힌다
     var closedX = moveActions ? openPx : 0;
     var openX = moveActions ? 0 : -openPx;
     var lo = Math.min(openX, closedX), hi = Math.max(openX, closedX);
-    var startX = 0, startY = 0, lastDx = 0, dragging = false, moved = false, horiz = false, baseOpen = false;
-    content.addEventListener('pointerdown', function (e) {
-      startX = e.clientX; startY = e.clientY; lastDx = 0;
+    var startX = 0, startY = 0, lastDx = 0, lastT = 0, speed = 0, dragging = false, moved = false, horiz = false, baseOpen = false;
+    grip.addEventListener('pointerdown', function (e) {
+      startX = e.clientX; startY = e.clientY; lastDx = 0; lastT = e.timeStamp; speed = 0;
       dragging = true; moved = false; horiz = false;
       baseOpen = wrap.classList.contains('open');
       mover.style.transition = 'none';
     });
-    content.addEventListener('pointermove', function (e) {
+    grip.addEventListener('pointermove', function (e) {
       if (!dragging) return;
       var dx = e.clientX - startX, dy = e.clientY - startY;
-      lastDx = dx;
+      if (e.timeStamp > lastT) speed = (dx - lastDx) / (e.timeStamp - lastT); // px/ms
+      lastDx = dx; lastT = e.timeStamp;
       if (!horiz && Math.abs(dx) > Math.abs(dy) && Math.abs(dx) > 6) horiz = true;
       if (Math.abs(dx) > 6 || Math.abs(dy) > 6) moved = true;
       if (horiz) {
@@ -1532,17 +1766,27 @@
       if (horiz) {
         var t = (baseOpen ? openX : closedX) + lastDx;
         var opened = moveActions ? (t < openPx / 2) : (t < -openPx / 2);
+        if (Math.abs(speed) > 0.35) opened = speed < 0; // 짧게 튕긴 손짓은 방향을 따른다
         if (opened) { closeAllSwipe(wrap); wrap.classList.add('open'); }
         else wrap.classList.remove('open');
       }
     }
-    content.addEventListener('pointerup', end);
-    content.addEventListener('pointercancel', end);
+    grip.addEventListener('pointerup', end);
+    grip.addEventListener('pointercancel', end);
+    if (moveActions) mover.addEventListener('click', function (e) { // 밀다 놓은 손은 누른 것이 아니다
+      if (moved) { e.preventDefault(); e.stopPropagation(); }
+    }, true);
     content.addEventListener('click', function (e) {
       if (e.target.closest('button') || e.target.closest('input')) return;
       if (moved) { e.preventDefault(); return; }
       if (wrap.classList.contains('open')) { wrap.classList.remove('open'); return; }
       if (onTap) onTap();
+    });
+  }
+
+  function bindRowSwipe(root) { // 기록 한 줄: 밀거나 눌러서 수정·삭제를 연다
+    root.querySelectorAll('.row-swipe').forEach(function (wrap) {
+      attachSwipe(wrap, 140, function () { closeAllSwipe(wrap); wrap.classList.add('open'); }, true);
     });
   }
 
@@ -1573,6 +1817,189 @@
   }
 
   /* ===== 약 상세 ===== */
+  function redrawDetail(o) { glide(renderMedDetail, o); }
+
+  function mdLabel(key) { var d = keyToDate(key); return (d.getMonth() + 1) + '월 ' + d.getDate() + '일'; }
+  function dayLabel(key) { return fmtKeyShort(key).replace(' · 오늘', ''); }
+
+  // 상단 링. sig가 바뀔 때만(상태·마지막 복용이 달라질 때만) 새것으로 갈아 끼운다
+  function heroRingHtml(frac, sig, center) {
+    return '<div class="hero-ring pie" data-k="hero" data-frac="' + frac + '">' +
+        pieRingSvg(frac, '').replace('<svg', '<svg data-k="ring:' + esc(sig) + '" data-in="none"') +
+        '<div class="hero-center" data-k="hc:' + esc(sig) + '" data-in="hero">' + center + '</div>' +
+      '</div>';
+  }
+
+  // 오늘 먹은 양을 알약 칸으로. 하루 한 번 먹는 약은 버튼이 이미 말해 주므로 두지 않는다
+  function gaugeHtml(med, n) {
+    var isCheck = med.type === 'check', max = med.maxPerDay || 0, slots = '';
+    if (isCheck && max <= 1) return '';
+    if (max && Math.max(max, n) <= 12) {
+      for (var i = 0; i < Math.max(max, n); i++) {
+        slots += '<span class="slot" data-k="gs:' + i + '">' + (i < n ? '<i class="cap" data-k="g:' + i + '" data-in="fill"></i>' : '') + '</span>';
+      }
+    } else if (max) {
+      slots = '<span class="slot"><i class="cap" style="width:' + Math.min(100, n / max * 100) + '%"></i></span>';
+    }
+    return '<div class="gauge" data-k="gauge">' +
+        '<div class="gauge-head"><span class="g-l">오늘' +
+          '<b class="g-n' + (max && n > max ? ' over' : '') + '" data-k="gn:' + n + '" data-in="roll" data-out="roll">' + n + '</b>' +
+          (max ? '/ ' + max + esc(med.unit || '회') : '번') + '</span>' +
+          (isCheck ? '' : '<span class="g-r">최소 간격 ' + med.intervalHours + '시간</span>') +
+        '</div>' +
+        (slots ? '<div class="slots">' + slots + '</div>' : '') +
+      '</div>';
+  }
+
+  function detailWeek() { // 보고 있는 7일 (오늘로 끝나는 묶음을 7일씩 뒤로)
+    var t = todayKey(), a = [];
+    for (var i = 6; i >= 0; i--) a.push(addDays(t, -(state.wkOff * 7 + i)));
+    return a;
+  }
+
+  // 복용 기록 한 줄 — 밀거나 누르면 수정·삭제가 드러난다
+  function detailRowHtml(d, where, gaps) {
+    var ed = state.timeEdit;
+    if (ed && ed.id === d.id && ed.at === where) {
+      return '<div class="time-edit" data-k="' + where + 'e:' + esc(d.id) + '">' +
+          '<input type="time" id="te-input" value="' + timeInputValue(d.ts) + '">' +
+          '<button class="pill-btn" data-md-save="' + esc(d.id) + '">저장</button>' +
+          '<button class="text-btn" data-md-cancel>닫기</button>' +
+        '</div>';
+    }
+    var circle = '';
+    if (where === 'all') { // 왼쪽 원에 연·월/일 → 날짜 제목 줄이 필요 없음
+      var dt = new Date(d.ts);
+      circle = '<div class="dcirc' + (dateKey(d.ts) === todayKey() ? ' today' : '') + '">' +
+          '<span class="ym">' + String(dt.getFullYear()).slice(2) + '.' + (dt.getMonth() + 1) + '</span>' +
+          '<span class="dd">' + dt.getDate() + '</span>' +
+        '</div>';
+    }
+    return '<div class="swipe-wrap row-swipe time-lead" data-k="' + where + ':' + esc(d.id) + '">' +
+        '<div class="swipe-actions">' +
+          '<button class="sw-act edit" data-md-edit="' + esc(d.id) + '" data-at="' + where + '">수정</button>' +
+          '<button class="sw-act del" data-md-del="' + esc(d.id) + '">삭제</button>' +
+        '</div>' +
+        '<div class="dose-row swipe-content">' + circle +
+          '<span class="d-time">' + esc(fmtTimeKoMin(d.ts)) + '</span>' +
+          (gaps[d.id] ? '<span class="gap-t">' + gaps[d.id] + '</span>' : '') +
+          '<span class="d-swipe-hint">' + ICON.chevronL + '</span>' +
+        '</div>' +
+      '</div>';
+  }
+
+  // 최근 7일: 먹은 만큼 알약이 쌓이고, 날짜를 누르면 아래에 그날 기록이 나온다
+  function weekCardHtml(med, doses, byDay, gaps) {
+    var isCheck = med.type === 'check', t = todayKey(), week = detailWeek(), sel = state.daySel || t;
+    var first = doses.length ? dateKey(doses[doses.length - 1].ts) : null;
+    function count(keys) {
+      return keys.reduce(function (s, k) { var n = (byDay[k] || []).length; return s + (isCheck ? Math.min(1, n) : n); }, 0);
+    }
+    var n = count(week), before = week.map(function (k) { return addDays(k, -7); });
+    var title = state.wkOff ? mdLabel(week[0]) + ' ~ ' + mdLabel(week[6]) : '최근 7일';
+    var sum = isCheck ? '7일 중 ' + n + '일' : n + '번';
+    var small = !isCheck && first && first <= before[6] ? '그 전 7일은 ' + count(before) + '번' : '';
+
+    var most = 0;
+    week.forEach(function (k) { most = Math.max(most, (byDay[k] || []).length); });
+    var pill = most > 5 ? Math.max(4, Math.floor(75 / most) - 3) : 11, gap = most > 5 ? 3 : 4;
+    var tall = isCheck ? 54 : Math.max(3, most) * (pill + gap) - gap;
+
+    var cols = week.map(function (k) {
+      var ds = byDay[k] || [], stack = '';
+      if (isCheck) {
+        stack = '<span class="pod' + (!ds.length && k === t ? ' wait' : '') + '">' +
+          (ds.length ? '<span class="pod-in" data-k="p:' + k + '" data-in="lift">' + ICON.check + '</span>' : '') + '</span>';
+      } else if (!ds.length) {
+        stack = '<span class="none"></span>';
+      } else {
+        stack = ds.slice().reverse().map(function (d) {
+          return '<span class="cap" data-k="w:' + esc(d.id) + '" data-in="drop" style="height:' + pill + 'px"></span>';
+        }).join('');
+      }
+      return '<button class="wk-col" data-wkday="' + k + '" aria-label="' + mdLabel(k) + ' ' + ds.length + '번"' + (k === sel ? ' aria-pressed="true"' : '') + '>' +
+          '<span class="wk-stack" style="height:' + tall + 'px;gap:' + gap + 'px">' + stack + '</span>' +
+          '<span class="wk-d">' + ['일', '월', '화', '수', '목', '금', '토'][keyToDate(k).getDay()] + '</span>' +
+          '<span class="wk-dd' + (k === sel ? ' on' : '') + '" data-ink="wd:' + k + '">' +
+            (k === sel ? '<span class="wk-blob" data-k="wkb"></span>' : '') + keyToDate(k).getDate() + '</span>' +
+        '</button>';
+    }).join('');
+
+    var rows = (byDay[sel] || []).map(function (d) { return detailRowHtml(d, 'day', gaps); }).join('');
+    // 지난 복용 기록을 날짜·시각 지정해 직접 추가하는 폼 — 날짜는 고른 날로 채워 둔다
+    var form = !state.doseAdd ? '' :
+      '<div class="dp-add" data-k="da" id="da-form">' +
+        '<div class="form-field dp-row"><label for="da-date">날짜</label>' +
+          '<input id="da-date" type="date" max="' + t + '" value="' + sel + '"></div>' +
+        '<div class="form-field dp-row"><label for="da-time">시각</label>' +
+          '<span class="in-wrap"><input id="da-time" type="time" value="' + timeInputValue(Date.now()) + '">' +
+          '<span class="in-ico">' + ICON.clock + '</span></span></div>' +
+        '<p class="form-error" id="da-error"></p>' +
+        '<div class="form-actions">' +
+          '<button class="pill-btn secondary" id="da-cancel">취소</button>' +
+          '<button class="pill-btn" id="da-save">기록 추가</button>' +
+        '</div>' +
+      '</div>';
+
+    return '<div class="card wk-card" data-k="wk">' +
+        '<div class="wk-head"><div data-k="wkh">' +
+            '<div class="wk-t"><span data-k="wkt:' + title + '" data-in="side" data-out="side">' + title + '</span></div>' +
+            '<div class="wk-n"><b data-k="wkn:' + sum + '" data-in="roll" data-out="roll">' + sum + '</b>' +
+              (small ? '<small data-k="wks:' + small + '" data-in="fade">' + small + '</small>' : '') + '</div>' +
+          '</div>' +
+          '<div class="wk-nav">' +
+            '<button data-wk="1" aria-label="이전 7일"' + (!first || week[0] <= first ? ' disabled' : '') + '>' + ICON.chevronL + '</button>' +
+            '<button data-wk="-1" aria-label="다음 7일"' + (state.wkOff ? '' : ' disabled') + '>' + ICON.chevronR + '</button>' +
+          '</div></div>' +
+        '<div class="wk-clip" data-k="wkc" data-size="h">' +
+          '<div class="wk" data-k="wkp:' + week[0] + '" data-in="page" data-out="page">' + cols + '</div></div>' +
+        '<div class="day-box" data-k="db" data-size="h">' +
+          '<div data-k="day:' + sel + '" data-in="side" data-out="side">' +
+            '<div class="day-hd"><b>' + esc(fmtKeyShort(sel)) + '</b>' +
+              (state.doseAdd ? '' : '<button class="text-btn" id="dose-add-btn" data-k="dab" data-in="fade">+ 기록 추가</button>') + '</div>' +
+            form + rows +
+            (rows || form ? '' : '<div class="empty-day" data-k="none">' +
+              (sel === t ? '오늘은 아직 안 드셨어요' : '이날은 안 드셨어요') + '</div>') +
+          '</div></div>' +
+      '</div>';
+  }
+
+  // 전체 기록 — 접어 두고, 펼치면 월 칩 + '더 보기'로 나눠 보여준다
+  function histCardHtml(doses, gaps) {
+    if (!doses.length) return '';
+    var body = '';
+    if (state.histOpen) {
+      // 월별 집계 (최근 달부터). 읽기만 하고 기록은 건드리지 않음
+      var order = [], cnt = {};
+      doses.forEach(function (d) {
+        var mk = dateKey(d.ts).slice(0, 7); // 'YYYY-MM'
+        if (cnt[mk] == null) { cnt[mk] = 0; order.push(mk); }
+        cnt[mk]++;
+      });
+      // 선택된 달이 사라졌으면(기록 삭제 등) 전체로 되돌림
+      var selMk = state.histMonth || 'all';
+      if (selMk !== 'all' && cnt[selMk] == null) selMk = 'all';
+      var shown = selMk === 'all' ? doses : doses.filter(function (d) { return dateKey(d.ts).slice(0, 7) === selMk; });
+      var page = shown.slice(0, state.histLimit || HIST_PAGE), rest = shown.length - page.length;
+      var chip = function (key, label, n) {
+        return '<button class="mchip' + (selMk === key ? ' active' : '') + '" data-hmon="' + key + '" data-ink="mc:' + key + '">' + label +
+          '<span class="n" data-ink="mn:' + key + '">' + n + '</span></button>';
+      };
+      body = '<div data-k="allin">' +
+          '<div class="mchips" data-k="mchips">' + chip('all', '전체', doses.length) +
+            order.map(function (mk) { return chip(mk, Number(mk.slice(5)) + '월', cnt[mk]); }).join('') + '</div>' +
+          page.map(function (d) { return detailRowHtml(d, 'all', gaps); }).join('') +
+          (rest > 0 ? '<button class="more-btn" id="hist-more" data-k="more" data-in="fade">더 보기' +
+            '<span class="rest">남은 ' + rest + '건</span></button>' : '') +
+        '</div>';
+    }
+    return '<div class="card hist-card" data-k="hist">' +
+        '<button class="all-btn' + (state.histOpen ? ' open' : '') + '" id="hist-toggle" aria-expanded="' + !!state.histOpen + '">' +
+          '전체 기록 ' + doses.length + '번 ' + ICON.chevron + '</button>' +
+        '<div class="all-box" data-k="allb" data-size="h">' + body + '</div>' +
+      '</div>';
+  }
+
   function renderMedDetail() {
     var med = medById(state.detailMedId);
     if (!med) { go('home'); return; }
@@ -1581,155 +2008,35 @@
 
     var todays = todayDosesForMed(med.id);
     var isCheck = med.type === 'check';
-
-    var summary =
-      '<div class="detail-stats">' +
-        '<div class="ds-item"><div class="ds-num">' + todays.length + '</div><div class="ds-label">오늘 복용</div></div>' +
-        (med.maxPerDay
-          ? '<div class="ds-item"><div class="ds-num">' + med.maxPerDay + '</div><div class="ds-label">1일 최대</div></div>'
-          : '') +
-        (!isCheck
-          ? '<div class="ds-item"><div class="ds-num">' + med.intervalHours + '시간</div><div class="ds-label">최소 간격</div></div>'
-          : '') +
-      '</div>';
+    var doses = dosesForMed(med.id).sort(function (a, b) { return b.ts - a.ts; }); // 최신순
+    var byDay = {}, gaps = {};
+    doses.forEach(function (d, i) {
+      var k = dateKey(d.ts), prev = doses[i + 1];
+      (byDay[k] = byDay[k] || []).push(d);
+      if (isCheck || !prev) return; // 매일 약은 간격이 뜻이 없다
+      gaps[d.id] = d.ts - prev.ts < DAY_MS ? fmtElapsed(d.ts - prev.ts).replace('방금', '바로') + ' 만에'
+        : diffDays(dateKey(prev.ts), k) + '일 만에';
+    });
 
     // 상세 상단: 간격 트래커면 대형 히어로 링(버튼 내장), 복용 체크면 상태+버튼
     var topCard;
     if (isCheck) {
-      var todayLastD = todays.length
-        ? todays.reduce(function (a, b) { return a.ts > b.ts ? a : b; })
-        : null;
       var crD = computeCheckRing(med); // '마지막 복용 + 24시간' 기준 (자정과 무관)
-      var checkBtn = todayLastD
-        ? '<button class="pill-btn check-log-full done" disabled>' + ICON.check + '오늘 드셨어요!</button>'
+      var checkBtn = todays.length
+        ? '<button class="pill-btn check-log-full done" disabled data-k="lb:done" data-in="fade">' + ICON.check + '오늘 드셨어요!</button>'
         : (crD.active && !crD.canLog
-            ? '<button class="pill-btn check-log-full" disabled>' + ICON.pillPlus + '먹었어요</button>'
-            : '<button class="pill-btn check-log-full" id="detail-log">' + ICON.pillPlus + '먹었어요</button>');
+            ? '<button class="pill-btn check-log-full" disabled data-k="lb:wait" data-in="fade">' + ICON.pillPlus + '먹었어요</button>'
+            : '<button class="pill-btn check-log-full" id="detail-log" data-k="lb:go" data-in="fade">' + ICON.pillPlus + '먹었어요</button>');
       var heroD = crD.active
-        ? '<div class="hero-ring pie">' + pieRingSvg(crD.frac,
-            '<div class="hero-center"><div class="hero-label">다음 복용까지</div>' +
+        ? heroRingHtml(crD.frac, 'on:' + crD.last.id,
+            '<div class="hero-label">다음 복용까지</div>' +
             '<div class="hero-big" id="chero-count">' + fmtHM(crD.remainMs) + '</div>' +
-            '<div class="hero-sub">' + esc(fmtWhenKo(crD.nextAt)) + ' 예정</div></div>') +
-          '</div>'
-        : '<div class="hero-ring pie">' + pieRingSvg(0,
-            '<div class="hero-center"><div class="hero-label">복용 전</div>' +
-            '<div class="hero-sub">오늘 아직 안 드셨어요</div></div>') +
-          '</div>';
-      topCard =
-        '<div class="card detail-hero-card">' +
-          heroD + summary + checkBtn +
-        '</div>';
+            '<div class="hero-sub">' + esc(fmtWhenKo(crD.nextAt)) + ' 예정</div>')
+        : heroRingHtml(0, 'off', '<div class="hero-label solo">복용 전</div><div class="hero-sub">오늘 아직 안 드셨어요</div>');
+      topCard = heroD + gaugeHtml(med, todays.length) + '<div class="log-slot" data-k="ls">' + checkBtn + '</div>';
     } else {
-      topCard =
-        '<div class="card detail-hero-card">' +
-          buildDetailHero(med) +
-          summary +
-        '</div>';
+      topCard = buildDetailHero(med) + gaugeHtml(med, todays.length);
     }
-
-    // 전체 기록 (최신순) — 화면엔 월 칩 + '더 보기'로 나눠서 보여줌
-    var doses = dosesForMed(med.id)
-      .sort(function (a, b) { return b.ts - a.ts; });
-
-    // 월별 집계 (최근 달부터) — 칩과 요약에 사용. 읽기만 하고 기록은 건드리지 않음
-    var monthOrder = [], monthCount = {};
-    doses.forEach(function (d) {
-      var mk = dateKey(d.ts).slice(0, 7); // 'YYYY-MM'
-      if (monthCount[mk] == null) { monthCount[mk] = 0; monthOrder.push(mk); }
-      monthCount[mk]++;
-    });
-    var thisMk = todayKey().slice(0, 7);
-    var prevD = new Date(); prevD.setDate(1); prevD.setMonth(prevD.getMonth() - 1);
-    var prevMk = dateKey(prevD.getTime()).slice(0, 7);
-
-    // 선택된 달이 사라졌으면(기록 삭제 등) 전체로 되돌림
-    var selMk = state.histMonth || 'all';
-    if (selMk !== 'all' && monthCount[selMk] == null) selMk = 'all';
-    var shown = selMk === 'all'
-      ? doses
-      : doses.filter(function (d) { return dateKey(d.ts).slice(0, 7) === selMk; });
-    var limit = state.histLimit || HIST_PAGE;
-    var page = shown.slice(0, limit);
-    var rest = shown.length - page.length;
-
-    // 제목 옆에 붙일 요약 (월별 횟수는 아래 칩이 보여주므로 여기선 짧게)
-    var titleSum = doses.length
-      ? '<span class="hist-total">이번 달 ' + (monthCount[thisMk] || 0) + '회 · 전체 ' + doses.length + '회</span>'
-      : '';
-
-    var chipsHtml = '';
-    if (doses.length) {
-      chipsHtml = '<div class="mchips">' +
-        '<button class="mchip' + (selMk === 'all' ? ' active' : '') + '" data-hmon="all">전체' +
-          '<span class="n">' + doses.length + '</span></button>' +
-        monthOrder.map(function (mk) {
-          var p = mk.split('-');
-          return '<button class="mchip' + (selMk === mk ? ' active' : '') + '" data-hmon="' + mk + '">' +
-            Number(p[1]) + '월<span class="n">' + monthCount[mk] + '</span></button>';
-        }).join('') +
-      '</div>';
-    }
-
-    var listHtml = '';
-    if (!doses.length) {
-      listHtml = '<div class="empty">아직 복용 기록이 없어요.</div>';
-    } else if (!page.length) {
-      listHtml = '<div class="empty">이 달에는 기록이 없어요.</div>';
-    } else {
-      page.forEach(function (d) {
-        var editing = state.timeEdit && state.timeEdit.kind === 'dose' && state.timeEdit.id === d.id;
-        if (editing) {
-          listHtml +=
-            '<div class="time-edit">' +
-              '<input type="time" id="te-input" value="' + timeInputValue(d.ts) + '">' +
-              '<button class="pill-btn" data-md-save="' + esc(d.id) + '">저장</button>' +
-              '<button class="text-btn" data-md-cancel>닫기</button>' +
-            '</div>';
-          return;
-        }
-        // 왼쪽 원에 연·월/일 → 날짜 제목 줄이 필요 없음
-        var dt = new Date(d.ts);
-        var isToday = dateKey(d.ts) === todayKey();
-        var circle =
-          '<div class="dcirc' + (isToday ? ' today' : '') + '">' +
-            '<span class="ym">' + String(dt.getFullYear()).slice(2) + '.' + (dt.getMonth() + 1) + '</span>' +
-            '<span class="dd">' + dt.getDate() + '</span>' +
-          '</div>';
-        // 밀면 수정·삭제가 드러나는 스와이프 행
-        listHtml +=
-          '<div class="swipe-wrap row-swipe time-lead">' +
-            '<div class="swipe-actions">' +
-              '<button class="sw-act edit" data-md-edit="' + esc(d.id) + '">수정</button>' +
-              '<button class="sw-act del" data-md-del="' + esc(d.id) + '">삭제</button>' +
-            '</div>' +
-            '<div class="dose-row swipe-content">' +
-              circle +
-              '<span class="d-time">' + esc(fmtTimeKoMin(d.ts)) + '</span>' + // 목록은 시·분까지만
-              '<span class="d-swipe-hint">' + ICON.chevronL + '</span>' +
-            '</div>' +
-          '</div>';
-      });
-      if (rest > 0) {
-        listHtml += '<button class="more-btn" id="hist-more">더 보기' +
-          '<span class="rest">남은 ' + rest + '건</span></button>';
-      }
-    }
-
-    // 지난 복용 기록을 날짜·시각 지정해 직접 추가하는 폼
-    var nowD = new Date();
-    var addForm = state.doseAdd
-      ? '<div class="card">' +
-          '<div class="form-field"><label for="da-date">날짜</label>' +
-            '<input id="da-date" type="date" max="' + todayKey() + '" value="' + todayKey() + '"></div>' +
-          '<div class="form-field"><label for="da-time">시각</label>' +
-            '<input id="da-time" type="time" value="' + timeInputValue(nowD.getTime()) + '"></div>' +
-          '<p class="form-error" id="da-error"></p>' +
-          '<div class="form-actions">' +
-            '<button class="pill-btn secondary" id="da-cancel">취소</button>' +
-            '<button class="pill-btn" id="da-save">기록 추가</button>' +
-          '</div>' +
-        '</div>'
-      : '';
 
     app.innerHTML =
       '<div class="back-head">' +
@@ -1738,40 +2045,66 @@
           '<h1>' + esc(med.name) + '</h1>' +
         '</div>' +
       '</div>' +
-      topCard +
-      '<div class="section-head">' +
-        '<h2 class="section-title">복용 내역' + titleSum + '</h2>' +
-        (state.doseAdd ? '' : '<button class="text-btn" id="dose-add-btn">+ 기록 추가</button>') +
-      '</div>' +
-      chipsHtml +
-      addForm +
-      '<div class="card hist-card">' + listHtml + '</div>' +
-      '<div class="med-manage">' +
+      '<div class="card detail-hero-card" data-k="top">' + topCard + '</div>' +
+      weekCardHtml(med, doses, byDay, gaps) +
+      histCardHtml(doses, gaps) +
+      '<div class="med-manage" data-k="manage">' +
         '<button class="pill-btn secondary" id="edit-med-info">' + ICON.edit + '복용 정보 수정</button>' +
         '<button class="pill-btn danger-outline" id="delete-med">' + ICON.trash + '약 삭제</button>' +
       '</div>';
 
     document.getElementById('back').addEventListener('click', function () { go('home'); });
 
-    // 월 칩 / 더 보기 — 보기 범위만 바꾸고 기록엔 손대지 않음
+    // 7일 넘기기 / 날짜 고르기 — 보기 범위만 바꾸고 기록엔 손대지 않음
+    app.querySelectorAll('[data-wk]').forEach(function (b) {
+      b.addEventListener('click', function () {
+        var step = Number(b.getAttribute('data-wk'));
+        state.wkOff = Math.max(0, state.wkOff + step);
+        // 넘긴 7일에서 마지막으로 먹은 날을 바로 보여준다
+        var w = detailWeek();
+        state.daySel = !state.wkOff ? null : (w.slice().reverse().find(function (k) { return byDay[k]; }) || w[6]);
+        state.timeEdit = null; state.doseAdd = false;
+        redrawDetail({ dir: step > 0 ? -1 : 1 });
+      });
+    });
+    app.querySelectorAll('[data-wkday]').forEach(function (b) {
+      b.addEventListener('click', function () {
+        var k = b.getAttribute('data-wkday'), cur = state.daySel || todayKey();
+        if (k === cur) return;
+        state.daySel = k; state.timeEdit = null; state.doseAdd = false;
+        redrawDetail({ dir: k > cur ? 1 : -1 });
+      });
+    });
+
+    var histBtn = document.getElementById('hist-toggle');
+    if (histBtn) histBtn.addEventListener('click', function () {
+      state.histOpen = !state.histOpen;
+      if (!state.histOpen) { state.histMonth = 'all'; state.histLimit = 0; }
+      state.timeEdit = null;
+      redrawDetail();
+      var arrow = app.querySelector('#hist-toggle .lucide');
+      if (arrow && !still()) run(arrow, [{ offset: 0, transform: 'rotate(' + (state.histOpen ? 0 : 180) + 'deg)' }]);
+    });
     app.querySelectorAll('[data-hmon]').forEach(function (b) {
       b.addEventListener('click', function () {
         state.histMonth = b.getAttribute('data-hmon');
         state.histLimit = 0; // 달을 바꾸면 처음부터
-        renderMedDetail();
+        redrawDetail();
       });
     });
     var moreBtn = document.getElementById('hist-more');
     if (moreBtn) moreBtn.addEventListener('click', function () {
       state.histLimit = (state.histLimit || HIST_PAGE) + HIST_PAGE;
-      renderMedDetail();
+      redrawDetail();
     });
 
     var detailLogBtn = document.getElementById('detail-log');
     if (detailLogBtn) {
       detailLogBtn.addEventListener('click', function () {
         logDose(med.id);
-        renderMedDetail();
+        state.wkOff = 0; state.daySel = null; state.timeEdit = null; state.doseAdd = false;
+        redrawDetail({ logged: true });
+        detailLogged();
       });
     }
     document.getElementById('edit-med-info').addEventListener('click', function () {
@@ -1783,17 +2116,17 @@
         go('home');
       }
     });
-    app.querySelectorAll('.row-swipe').forEach(function (wrap) { attachSwipe(wrap, 140, null, true); });
+    bindRowSwipe(app);
     app.querySelectorAll('[data-md-edit]').forEach(function (btn) {
       btn.addEventListener('click', function () {
-        state.timeEdit = { kind: 'dose', id: btn.getAttribute('data-md-edit') };
-        renderMedDetail();
+        state.timeEdit = { kind: 'dose', id: btn.getAttribute('data-md-edit'), at: btn.getAttribute('data-at') };
+        redrawDetail();
       });
     });
     app.querySelectorAll('[data-md-del]').forEach(function (btn) {
       btn.addEventListener('click', function () {
         removeDose(btn.getAttribute('data-md-del'));
-        renderMedDetail();
+        redrawDetail();
       });
     });
     app.querySelectorAll('[data-md-save]').forEach(function (btn) {
@@ -1804,13 +2137,13 @@
           return;
         }
         state.timeEdit = null;
-        renderMedDetail();
+        redrawDetail();
       });
     });
     app.querySelectorAll('[data-md-cancel]').forEach(function (btn) {
       btn.addEventListener('click', function () {
         state.timeEdit = null;
-        renderMedDetail();
+        redrawDetail();
       });
     });
 
@@ -1819,13 +2152,14 @@
       addBtn.addEventListener('click', function () {
         state.doseAdd = true;
         state.timeEdit = null;
-        renderMedDetail();
+        redrawDetail();
+        follow(document.getElementById('da-form'));
       });
     }
     if (state.doseAdd) {
       document.getElementById('da-cancel').addEventListener('click', function () {
         state.doseAdd = false;
-        renderMedDetail();
+        redrawDetail();
       });
       document.getElementById('da-save').addEventListener('click', function () {
         var dateVal = document.getElementById('da-date').value;
@@ -1838,7 +2172,11 @@
         if (ts > Date.now()) { fail('미래 시각으로는 기록할 수 없어요.'); return; }
         addDoseAt(med.id, ts);
         state.doseAdd = false;
-        renderMedDetail();
+        // 방금 넣은 날이 보이도록 그 주로 옮긴다
+        var off = Math.floor(diffDays(dateVal, todayKey()) / 7), was = state.wkOff;
+        state.wkOff = off;
+        state.daySel = dateVal === todayKey() ? null : dateVal;
+        redrawDetail({ dir: off === was ? 0 : (off > was ? -1 : 1) });
       });
     }
 
@@ -1851,12 +2189,12 @@
           var s = computeInterval(med);
           var el = document.getElementById('hero-count');
           if (s.ready || s.reached || !el) {
-            renderMedDetail(); // 대기 → 복용 가능으로 전환된 순간 1회 전체 갱신
+            redrawDetail(); // 대기 → 복용 가능으로 전환된 순간 1회 전체 갱신
             return;
           }
           // 유예 시간 진입 → 버튼을 활성화하기 위해 한 번 갱신
           var hb = document.querySelector('.hero-log');
-          if (s.nearReady && hb && hb.disabled) { renderMedDetail(); return; }
+          if (s.nearReady && hb && hb.disabled) { redrawDetail(); return; }
           el.textContent = fmtCountdown(s.remainMs);
         }, 1000);
       }
@@ -1865,22 +2203,63 @@
       var detailDay = todayKey();
       tickTimer = setInterval(function () {
         if (state.screen !== 'medDetail') { clearInterval(tickTimer); return; }
-        if (todayKey() !== detailDay) { renderMedDetail(); return; } // 날짜 바뀜 → 집계·버튼 갱신
+        if (todayKey() !== detailDay) { redrawDetail(); return; } // 날짜 바뀜 → 집계·버튼 갱신
         var crk = computeCheckRing(med);
         var el = document.getElementById('chero-count');
         if (!crk.active) {
-          if (el) renderMedDetail(); // 24시간 경과 → 복용 가능 상태로 전환
+          if (el) redrawDetail(); // 24시간 경과 → 복용 가능 상태로 전환
           return;
         }
         // 유예 시간 진입 → 버튼 활성화를 위해 한 번 갱신
         var cb = document.querySelector('.check-log-full');
-        if (crk.canLog && cb && cb.disabled && !cb.classList.contains('done')) { renderMedDetail(); return; }
+        if (crk.canLog && cb && cb.disabled && !cb.classList.contains('done')) { redrawDetail(); return; }
         if (el) el.textContent = fmtHM(crk.remainMs);
       }, 1000);
     }
   }
 
+  function sweepRing(ms) { // 링이 0에서 지금 값까지 차오른다
+    var hero = app.querySelector('.hero-ring'), svg = hero && hero.querySelector('svg');
+    var to = hero ? Number(hero.getAttribute('data-frac')) : 0;
+    if (!svg || !to) return;
+    tween(ms, function (e) {
+      if (!svg.isConnected) return false;
+      svg.innerHTML = pieShapes(to * e);
+    });
+  }
+  function detailIn() {
+    sweepRing(1150);
+    app.querySelectorAll('.slot .cap').forEach(function (el, i) {
+      run(el, [{ offset: 0, transform: 'translateX(-101%)' }], { duration: 720, delay: 380 + i * 60 });
+    });
+    app.querySelectorAll('.wk-col').forEach(function (col, i) {
+      col.querySelectorAll('.cap').forEach(function (el, j) {
+        run(el, [{ offset: 0, opacity: 0, transform: 'translateY(-34px)' }], { duration: 820, delay: 300 + i * 38 + j * 62, easing: BOUNCE });
+      });
+      var pod = col.querySelector('.pod-in');
+      if (pod) run(pod, [{ offset: 0, transform: 'translateY(101%)' }], { duration: 760, delay: 320 + i * 48 });
+    });
+    var blob = app.querySelector('.wk-blob');
+    if (blob) run(blob, [{ offset: 0, opacity: 0, transform: 'scale(.5)' }], { duration: 620, delay: 420, easing: BOUNCE });
+  }
+  function detailLogged() { // '먹었어요' — 링이 새로 차오르고 가운데에 체크가 그려졌다가 시각으로 바뀐다
+    var hero = app.querySelector('.hero-ring');
+    if (!hero || still()) return;
+    sweepRing(1000);
+    var mark = document.createElement('div');
+    mark.className = 'hero-mark';
+    mark.setAttribute('aria-hidden', 'true');
+    mark.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path pathLength="1" d="M4 12l5 5L20 6"/></svg>';
+    hero.appendChild(mark);
+    run(mark.querySelector('path'), [{ strokeDasharray: '1 1.2', strokeDashoffset: 1 }, { strokeDasharray: '1 1.2', strokeDashoffset: 0 }],
+      { duration: 560, delay: 140, easing: 'cubic-bezier(.45, 0, .2, 1)' });
+    run(mark, [{ opacity: 1, transform: 'none' }, { opacity: 0, transform: 'scale(1.06)' }],
+      { duration: 260, delay: 860, easing: 'ease' }, function () { mark.remove(); });
+  }
+
   /* ===== 달력 ===== */
+  function redrawCalendar(o) { glide(renderCalendar, o); }
+
   function renderCalendar() {
     app.className = '';
     var periodOn = isPeriodOn();
@@ -1922,28 +2301,30 @@
       if (stats && stats.avgCycle) {
         var dd = diffDays(tk, stats.nextStart);
         var ddLabel = dd > 0 ? 'D-' + dd : (dd === 0 ? '오늘' : dd * -1 + '일 지남');
-        ciText = '다음 생리 예정일 ' + esc(fmtKeyShort(stats.nextStart).replace(' · 오늘', '')) + ' (' + ddLabel + ')';
+        ciText = '다음 생리 예정일 ' + esc(dayLabel(stats.nextStart)) + ' (' + ddLabel + ')';
       } else {
         ciText = '생리 기록 · 예측 보기';
       }
-      html += '<button class="cycle-info" id="open-period"><span class="dot"></span>' +
-        ciText + '<span class="ci-arrow">›</span></button>';
+      html += '<button class="cycle-info" id="open-period" data-k="ci"><span class="dot"></span>' +
+        '<span data-k="cit:' + ciText + '" data-in="fade">' + ciText + '</span><span class="ci-arrow">›</span></button>';
     }
 
-    html += '<div class="card">' +
-      '<div class="cal-head">' +
+    var ym = y + '-' + pad2(m + 1);
+    html += '<div class="card cal-card" data-k="cal">' +
+      '<div class="cal-head" data-k="calh">' +
         '<button id="cal-prev" aria-label="이전 달">‹</button>' +
-        '<div class="cal-title">' + y + '년 ' + (m + 1) + '월</div>' +
+        '<div class="cal-title" data-k="calt:' + ym + '" data-in="side" data-out="side">' + y + '년 ' + (m + 1) + '월</div>' +
         '<button id="cal-next" aria-label="다음 달">›</button>' +
       '</div>' +
-      '<div class="cal-grid">';
+      '<div class="cal-grid cal-wds">' + ['일', '월', '화', '수', '목', '금', '토'].map(function (w) {
+        return '<div class="cal-wd">' + w + '</div>';
+      }).join('') + '</div>' +
+      '<div class="cal-clip" data-k="calc" data-size="h">' +
+      '<div class="cal-grid" data-k="calg:' + ym + '" data-in="page" data-out="page">';
 
-    ['일', '월', '화', '수', '목', '금', '토'].forEach(function (w) {
-      html += '<div class="cal-wd">' + w + '</div>';
-    });
     for (var b = 0; b < startWd; b++) html += '<button class="cal-day" disabled></button>';
     for (var day = 1; day <= daysInMonth; day++) {
-      var k = y + '-' + pad2(m + 1) + '-' + pad2(day);
+      var k = ym + '-' + pad2(day);
       var cls = 'cal-day';
       if (k === tk) cls += ' today';
       if (periodSet[k]) cls += ' period';
@@ -1953,17 +2334,20 @@
       else if (fertileSet[k]) cls += ' fertile';
       if (doseCount[k]) cls += ' dosed'; // 약 먹은 날 — 얇은 회색 테두리
       if (k === state.selKey) cls += ' sel';
-      html += '<button class="' + cls + '" data-day="' + k + '">' + day +
-        (doseCount[k] ? '<span class="cal-cnt">' + (doseCount[k] > 9 ? '9+' : doseCount[k]) + '</span>' : '') +
+      var cnt = doseCount[k] ? (doseCount[k] > 9 ? '9+' : doseCount[k]) : '';
+      html += '<button class="' + cls + '" data-day="' + k + '" data-ink="d:' + k + '">' +
+        // 고른 날의 검은 원은 날짜 아래에 따로 깔려 있어서, 다른 날을 누르면 미끄러져 간다
+        (k === state.selKey ? '<span class="cal-blob" data-k="calb" data-ink="calb"></span>' : '') + day +
+        (cnt ? '<span class="cal-cnt" data-k="n:' + k + ':' + cnt + '" data-in="pop" data-out="pop">' + cnt + '</span>' : '') +
         '</button>';
     }
-    html += '</div>';
+    html += '</div></div>';
     var hasSpotting = Object.keys(spottingSet).length > 0;
     var hasPeriod = Object.keys(periodSet).length > 0;
     var hasDose = Object.keys(doseCount).length > 0;
     var showPeriodLegend = periodOn && (hasPeriod || hasSpotting || (stats && stats.avgCycle));
     if (hasDose || showPeriodLegend) {
-      var legend = '<div class="cal-legend">';
+      var legend = '<div class="cal-legend" data-k="call">';
       if (hasDose) legend += '<span><i class="lg dosed"></i>약 먹은 날</span>';
       if (showPeriodLegend) {
         legend += '<span><i class="lg period"></i>생리</span>';
@@ -1978,28 +2362,26 @@
     }
     html += '</div>';
 
-    html += dayPanelHtml(state.selKey, periodOn, periodSet, spottingSet);
+    html += dayPanelHtml(state.selKey, periodOn, periodSet, spottingSet, stats);
     html += bottomNavHtml('calendar');
     app.innerHTML = html;
 
-    document.getElementById('cal-prev').addEventListener('click', function () {
-      state.calM--;
-      if (state.calM < 0) { state.calM = 11; state.calY--; }
+    function turn(step) {
+      var d = new Date(state.calY, state.calM + step, 1);
+      state.calY = d.getFullYear(); state.calM = d.getMonth();
       state.calDoseAdd = false;
-      renderCalendar();
-    });
-    document.getElementById('cal-next').addEventListener('click', function () {
-      state.calM++;
-      if (state.calM > 11) { state.calM = 0; state.calY++; }
-      state.calDoseAdd = false;
-      renderCalendar();
-    });
+      redrawCalendar({ dir: step });
+    }
+    document.getElementById('cal-prev').addEventListener('click', function () { turn(-1); });
+    document.getElementById('cal-next').addEventListener('click', function () { turn(1); });
     app.querySelectorAll('[data-day]').forEach(function (btn) {
       btn.addEventListener('click', function () {
+        var from = state.selKey;
         state.selKey = btn.getAttribute('data-day');
         state.timeEdit = null;
+        state.chipOpen = null;
         state.calDoseAdd = false;  // 다른 날짜를 고르면 열어둔 폼은 닫는다
-        renderCalendar();
+        redrawCalendar({ dir: state.selKey > from ? 1 : (state.selKey < from ? -1 : 0) });
       });
     });
     var openPeriod = document.getElementById('open-period');
@@ -2010,82 +2392,139 @@
     bindBottomNav();
   }
 
-  function dayPanelHtml(key, periodOn, periodSet, spottingSet) {
-    spottingSet = spottingSet || {};
+  // 날짜 제목 아래 한 줄: 그날이 주기의 어디쯤인지
+  function dayPhase(key, periodSet, spottingSet, stats) {
+    var ep = stats && stats.episodes.filter(function (e) { return e.start <= key; }).pop();
+    var nth = ep ? diffDays(ep.start, key) + 1 : 0;
+    if (periodSet[key]) return { cls: 'period', text: '생리 ' + nth + '일째' };
+    if (spottingSet[key]) return { cls: 'spotting', text: '부정출혈' };
+    var mk = cycleMarks(stats, key, key);
+    if (mk.pred[key]) return { cls: 'pred', text: '생리 예정' };
+    if (mk.ovul[key]) return { cls: 'ovul', text: '배란 예정일' };
+    if (mk.fertile[key]) return { cls: 'fertile', text: '가임기' };
+    // 오래 기록하지 않았으면 '주기 120일째' 같은 말은 뜻이 없다
+    if (!nth || nth > 60 || (key > todayKey() && nth > stats.avgCycle)) return null;
+    return { cls: '', text: '주기 ' + nth + '일째' };
+  }
+
+  // 이 약을 그날 빠뜨렸는지. '복용 체크'에는 월 1회 약도 있어서, 기록 간격을 보고
+  // 거의 매일 먹던 약일 때만, 그리고 바로 앞 7일 안에 먹은 적이 있을 때만 그렇다고 본다
+  function missedCheck(med, key) {
+    if (med.type !== 'check' || key > todayKey()) return false;
+    var days = {}, near = false;
+    dosesForMed(med.id).forEach(function (d) { days[dateKey(d.ts)] = true; });
+    var list = Object.keys(days).sort().slice(-15);
+    if (list.length < 3) return false;
+    var gaps = list.slice(1).map(function (k, i) { return diffDays(list[i], k); }).sort(function (a, b) { return a - b; });
+    if (gaps[Math.floor(gaps.length / 2)] > 1) return false;
+    for (var i = 1; i <= 7; i++) near = near || !!days[addDays(key, -i)];
+    return near;
+  }
+  // 지난 날의 빈칸을 채울 때 넣어 둘 시각: 매일 알림 시각 → 최근에 먹은 시각 → 지금
+  function usualTime(med, key) {
+    if (med && key !== todayKey()) {
+      if (med.alarmMode === 'daily') return alarmTime(med);
+      var last = lastDoseForMed(med.id);
+      if (last) return timeInputValue(last.ts);
+    }
+    return timeInputValue(Date.now());
+  }
+
+  function dayPanelHtml(key, periodOn, periodSet, spottingSet, stats) {
     var meds = getMeds();
     var medMap = {};
     meds.forEach(function (mm) { medMap[mm.id] = mm; });
 
-    var doses = getDoses().filter(function (d) { return dateKey(d.ts) === key; })
-      .sort(function (a, b) { return a.ts - b.ts; });
+    var byMed = {}, gone = [];
+    getDoses().filter(function (d) { return dateKey(d.ts) === key; })
+      .sort(function (a, b) { return a.ts - b.ts; })
+      .forEach(function (d) {
+        if (!byMed[d.medId]) { byMed[d.medId] = []; if (!medMap[d.medId]) gone.push(d.medId); }
+        byMed[d.medId].push(d);
+      });
 
-    var html = '<section class="card day-panel">' +
-      '<div class="dp-head">' +
-        '<div class="dp-title">' + esc(fmtKeyShort(key)) + '</div>' +
+    var phase = periodOn ? dayPhase(key, periodSet, spottingSet, stats) : null;
+    var toggle = function (attr, cls, on, name) {
+      return '<button class="period-toggle' + cls + (on ? ' on' : '') + '" ' + attr +
+        ' data-k="' + attr + ':' + on + '" data-in="fade">' + (on ? name + ' 지우기' : '+ ' + name) + '</button>';
+    };
+    var html = '<section class="card day-panel" data-k="dp">' +
+      '<div data-k="dph" data-size="h"><div class="dp-head">' +
+        '<div data-k="dpt:' + key + '" data-in="side" data-out="side">' +
+          '<div class="dp-title">' + esc(fmtKeyShort(key)) + '</div>' +
+          (phase ? '<div class="dp-sub ' + phase.cls + '" data-k="dps:' + phase.text + '" data-in="fade">' + phase.text + '</div>' : '') +
+        '</div>' +
         (periodOn
-          ? '<div class="dp-toggles">' +
-              '<button class="period-toggle' + (periodSet[key] ? ' on' : '') + '" data-period-toggle>' +
-                (periodSet[key] ? '생리 지우기' : '+ 생리') + '</button>' +
-              '<button class="period-toggle spot' + (spottingSet[key] ? ' on' : '') + '" data-spotting-toggle>' +
-                (spottingSet[key] ? '부정출혈 지우기' : '+ 부정출혈') + '</button>' +
+          ? '<div class="dp-toggles" data-k="dpg">' +
+              toggle('data-period-toggle', '', !!periodSet[key], '생리') +
+              toggle('data-spotting-toggle', ' spot', !!spottingSet[key], '부정출혈') +
             '</div>'
           : '') +
-      '</div>';
+      '</div></div>';
 
-    if (!doses.length) {
-      html += '<p class="dp-empty">이날 복용 기록이 없어요.</p>';
-    } else {
-      doses.forEach(function (d) {
-        var med = medMap[d.medId];
-        var editing = state.timeEdit && state.timeEdit.kind === 'dose' && state.timeEdit.id === d.id;
-        if (editing) {
-          html +=
-            '<div class="time-edit">' +
-              '<input type="time" id="te-input" value="' + timeInputValue(d.ts) + '">' +
-              '<button class="pill-btn" data-dp-save="' + esc(d.id) + '">저장</button>' +
+    // 약별로 묶어서 — 먹은 시각은 칩, 누르면 수정·삭제가 펼쳐진다
+    var rows = meds.concat(gone.map(function (id) { return { id: id, name: '삭제된 약', gone: true }; })).map(function (med) {
+      var ds = byMed[med.id], id = esc(med.id), side = '', body = '';
+      if (!ds && !missedCheck(med, key)) return '';
+      if (!ds) {
+        side = '<span class="m-ct" data-k="mt:' + id + ':0" data-in="fade">' + (key === todayKey() ? '아직' : '기록 없음') + '</span>' +
+          '<button class="m-fill" data-fill="' + id + '" data-k="mf:' + id + '" data-in="fade">+ 기록</button>';
+      } else {
+        var isCheck = med.type === 'check', edit = null;
+        side = med.gone ? '' : (isCheck
+          ? '<span class="m-ok" data-k="mo:' + id + '" data-in="pop">' + ICON.check + '완료</span>'
+          : '<span class="m-ct" data-k="mt:' + id + ':' + ds.length + '" data-in="roll" data-out="roll">' + ds.length +
+            (med.maxPerDay ? ' / ' + med.maxPerDay : '') + esc(med.unit || '회') + '</span>');
+        body = '<div class="chips">' + ds.map(function (d) {
+          var did = esc(d.id), open = state.chipOpen === d.id;
+          if (state.timeEdit && state.timeEdit.id === d.id) edit = d;
+          return '<span class="tchip' + (open ? ' open' : '') + '" data-k="c:' + did + '" data-size="w" data-in="pop" data-out="pop">' +
+              '<button class="t-main" data-chip="' + did + '" aria-expanded="' + open + '"><i class="cap"></i>' + esc(fmtTimeKoMin(d.ts)) + '</button>' +
+              '<span class="t-more"' + (open ? '' : ' inert') + '>' +
+                '<button data-dp-edit="' + did + '">수정</button><button class="del" data-dp-del="' + did + '">삭제</button>' +
+              '</span></span>';
+        }).join('') + '</div>' +
+        (edit
+          ? '<div class="time-edit" data-k="te:' + esc(edit.id) + '">' +
+              '<input type="time" id="te-input" value="' + timeInputValue(edit.ts) + '">' +
+              '<button class="pill-btn" data-dp-save="' + esc(edit.id) + '">저장</button>' +
               '<button class="text-btn" data-dp-cancel>닫기</button>' +
-            '</div>';
-        } else {
-          // 밀면 수정·삭제가 드러나는 스와이프 행 (복용 내역과 동일 패턴)
-          html +=
-            '<div class="swipe-wrap row-swipe">' +
-              '<div class="swipe-actions">' +
-                '<button class="sw-act edit" data-dp-edit="' + esc(d.id) + '">수정</button>' +
-                '<button class="sw-act del" data-dp-del="' + esc(d.id) + '">삭제</button>' +
-              '</div>' +
-              '<div class="dose-row swipe-content">' +
-                '<span class="d-name">' + esc(med ? med.name : '삭제된 약') + '</span>' +
-                '<span class="dp-right"><span class="d-time">' + esc(fmtTimeKoMin(d.ts)) + '</span>' +
-                  '<span class="d-swipe-hint">' + ICON.chevronL + '</span></span>' +
-              '</div>' +
-            '</div>';
-        }
-      });
-    }
+            '</div>'
+          : '');
+      }
+      return '<div class="mrow' + (ds ? '' : ' miss') + '" data-k="m:' + id + '">' +
+          '<div class="mrow-h"><span class="m-nm" data-ink="m:' + id + '">' + esc(med.name) + '</span>' + side + '</div>' + body +
+        '</div>';
+    }).join('');
+    html += '<div data-k="dpl" data-size="h"><div class="dp-list" data-k="dpd:' + key + '" data-in="side" data-out="side">' +
+      (rows || '<p class="dp-empty" data-k="dpe">' + (key > todayKey() ? '아직 오지 않은 날이에요.' : '이날 복용 기록이 없어요.') + '</p>') +
+      '</div></div>';
 
     // 이 날짜로 복용 기록 추가 — 미래 날짜엔 버튼을 아예 두지 않는다
     // (눌리지 않는 버튼을 보여주지 않기 위해)
+    var foot = '';
     if (meds.length && key <= todayKey()) {
       if (state.calDoseAdd) {
+        var pick = medMap[state.calDoseAdd] || meds[0];
         var optHtml = meds.map(function (mm) {
           return '<li data-med="' + esc(mm.id) + '">' + esc(mm.name) + '</li>';
         }).join('');
-        html +=
-          '<div class="dp-add">' +
+        foot =
+          '<div class="dp-add" id="cda-form" data-k="cda:' + esc(pick.id) + '">' +
             // 라벨을 왼쪽에 두고 입력칸이 남은 폭을 다 쓰게 한다 (약 이름이 잘리지 않도록)
             // select를 쓰면 iOS가 하단에 자기 휠을 띄워 앱과 따로 논다 —
             // 약 이름 칸과 같은 방식으로 목록을 직접 그린다
             '<div class="form-field dp-row"><label>약</label>' +
               '<div class="combo dp-combo" id="cda-combo">' +
-                '<button type="button" class="combo-btn" id="cda-btn" data-med="' + esc(meds[0].id) + '">' +
-                  '<span id="cda-name">' + esc(meds[0].name) + '</span>' +
+                '<button type="button" class="combo-btn" id="cda-btn" data-med="' + esc(pick.id) + '">' +
+                  '<span id="cda-name">' + esc(pick.name) + '</span>' +
                 '</button>' +
                 '<span class="combo-caret">' + ICON.chevron + '</span>' +
                 '<ul class="combo-list" id="cda-list" hidden>' + optHtml + '</ul>' +
               '</div></div>' +
             '<div class="form-field dp-row"><label for="cda-time">시각</label>' +
               '<span class="in-wrap">' +
-                '<input id="cda-time" type="time" value="' + timeInputValue(Date.now()) + '">' +
+                '<input id="cda-time" type="time" value="' + usualTime(medMap[state.calDoseAdd], key) + '">' +
                 // 사파리는 시각 입력에 아이콘을 그려주지 않는다
                 '<span class="in-ico">' + ICON.clock + '</span>' +
               '</span></div>' +
@@ -2096,67 +2535,75 @@
             '</div>' +
           '</div>';
       } else {
-        html += '<button class="text-btn dp-add-btn" id="cal-dose-add">+ 복용 기록 추가</button>';
+        foot = '<button class="text-btn dp-add-btn" id="cal-dose-add" data-k="cdb" data-in="fade">+ 복용 기록 추가</button>';
       }
     }
-
-    html += '</section>';
-    return html;
+    return html + '<div data-k="dpf" data-size="h">' + foot + '</div></section>';
   }
+
+  // 약 고르기 목록 여닫기
+  function toggleCdaList(show) {
+    var list = document.getElementById('cda-list');
+    if (!list || list.hidden === !show) return;
+    if (show || still()) list.hidden = !show;
+    if (still()) return;
+    var shut = { opacity: 0, transform: 'translateY(-6px) scale(.98)' }, open = { opacity: 1, transform: 'none' };
+    run(list, show ? [shut, open] : [open, shut], { duration: show ? 320 : 160 }, function () { list.hidden = !show; });
+  }
+  document.addEventListener('click', function (e) {
+    if (!e.target.closest || !e.target.closest('#cda-combo')) toggleCdaList(false);
+  });
 
   function bindDayPanel() {
     var toggle = app.querySelector('[data-period-toggle]');
     if (toggle) {
       toggle.addEventListener('click', function () {
         togglePeriodDay(state.selKey);
-        renderCalendar();
+        redrawCalendar();
       });
     }
     var spotToggle = app.querySelector('[data-spotting-toggle]');
     if (spotToggle) {
       spotToggle.addEventListener('click', function () {
         toggleSpottingDay(state.selKey);
-        renderCalendar();
+        redrawCalendar();
       });
+    }
+    function openForm(medId) {
+      state.calDoseAdd = medId || true;
+      state.timeEdit = null;
+      state.chipOpen = null;
+      redrawCalendar();
+      follow(document.getElementById('cda-form'));
     }
     var calAdd = document.getElementById('cal-dose-add');
-    if (calAdd) {
-      calAdd.addEventListener('click', function () {
-        state.calDoseAdd = true;
-        state.timeEdit = null;
-        renderCalendar();
-      });
-    }
+    if (calAdd) calAdd.addEventListener('click', function () { openForm(); });
+    app.querySelectorAll('[data-fill]').forEach(function (btn) { // 빠뜨린 날 바로 채우기
+      btn.addEventListener('click', function () { openForm(btn.getAttribute('data-fill')); });
+    });
     var cdaCancel = document.getElementById('cda-cancel');
     if (cdaCancel) {
       cdaCancel.addEventListener('click', function () {
         state.calDoseAdd = false;
-        renderCalendar();
+        redrawCalendar();
       });
     }
     // 약 고르기 — 직접 그린 목록 (iOS 기본 휠을 띄우지 않으려고 select를 쓰지 않는다)
     var cdaBtn = document.getElementById('cda-btn');
     var cdaList = document.getElementById('cda-list');
     if (cdaBtn && cdaList) {
-      var caret = app.querySelector('#cda-combo .combo-caret');
-      function toggleCdaList(e) {
-        e.preventDefault();
-        cdaList.hidden = !cdaList.hidden;
-      }
-      cdaBtn.addEventListener('click', toggleCdaList);
-      if (caret) caret.addEventListener('click', toggleCdaList);
+      [cdaBtn, app.querySelector('#cda-combo .combo-caret')].forEach(function (el) {
+        el.addEventListener('click', function (e) {
+          e.preventDefault();
+          toggleCdaList(cdaList.hidden);
+        });
+      });
       cdaList.addEventListener('click', function (e) {
         var li = e.target.closest('[data-med]');
         if (!li) return;
         cdaBtn.setAttribute('data-med', li.getAttribute('data-med'));
         document.getElementById('cda-name').textContent = li.textContent;
-        cdaList.hidden = true;
-      });
-      document.addEventListener('click', function (e) {
-        // 폼이 닫히면 #cda-combo도 사라지므로 이 핸들러는 그냥 통과한다
-        if (document.getElementById('cda-combo') && !e.target.closest('#cda-combo')) {
-          cdaList.hidden = true;
-        }
+        toggleCdaList(false);
       });
     }
 
@@ -2173,21 +2620,31 @@
         if (ts > Date.now()) { fail('미래 시각으로는 기록할 수 없어요.'); return; }
         addDoseAt(medId, ts);
         state.calDoseAdd = false;
-        renderCalendar();
+        redrawCalendar();
       });
     }
 
-    app.querySelectorAll('.day-panel .row-swipe').forEach(function (wrap) { attachSwipe(wrap, 140, null, true); });
+    app.querySelectorAll('[data-chip]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        var id = btn.getAttribute('data-chip');
+        state.chipOpen = state.chipOpen === id ? null : id;
+        state.timeEdit = null;
+        redrawCalendar();
+      });
+    });
     app.querySelectorAll('[data-dp-edit]').forEach(function (btn) {
       btn.addEventListener('click', function () {
         state.timeEdit = { kind: 'dose', id: btn.getAttribute('data-dp-edit') };
-        renderCalendar();
+        state.chipOpen = null;
+        redrawCalendar();
+        follow(app.querySelector('.day-panel .time-edit'));
       });
     });
     app.querySelectorAll('[data-dp-del]').forEach(function (btn) {
       btn.addEventListener('click', function () {
         removeDose(btn.getAttribute('data-dp-del'));
-        renderCalendar();
+        state.chipOpen = null;
+        redrawCalendar();
       });
     });
     app.querySelectorAll('[data-dp-save]').forEach(function (btn) {
@@ -2198,23 +2655,107 @@
           return;
         }
         state.timeEdit = null;
-        renderCalendar();
+        redrawCalendar();
       });
     });
     app.querySelectorAll('[data-dp-cancel]').forEach(function (btn) {
       btn.addEventListener('click', function () {
         state.timeEdit = null;
-        renderCalendar();
+        redrawCalendar();
       });
     });
   }
 
+  function calendarIn() {
+    app.querySelectorAll('.cal-cnt').forEach(function (el, i) {
+      run(el, [{ offset: 0, opacity: 0, transform: 'scale(.4)' }], { duration: 560, delay: 280 + Math.min(i, 30) * 16, easing: BOUNCE });
+    });
+    var blob = app.querySelector('.cal-blob');
+    if (blob) run(blob, [{ offset: 0, opacity: 0, transform: 'scale(.4)' }], { duration: 640, delay: 320, easing: BOUNCE });
+    app.querySelectorAll('.tchip').forEach(function (el, i) {
+      run(el, [{ offset: 0, opacity: 0, transform: 'scale(.85)' }], { duration: 560, delay: 380 + Math.min(i, 8) * 45 });
+    });
+  }
+
   /* ===== 생리 주기 화면 (달력에서 진입) ===== */
+  function redrawPeriod() {
+    var from = ringNow;
+    glide(renderPeriod);
+    var to = ringNow;
+    // 기록이 바뀌어 예측이 달라졌으면 링도 옛 모양에서 새 모양으로 흐른다
+    if (from && to && JSON.stringify(from) !== JSON.stringify(to)) {
+      tween(620, function (e) {
+        var mid = {};
+        Object.keys(to).forEach(function (p) { mid[p] = from[p] + (to[p] - from[p]) * e; });
+        return paintRing(mid, mid.len);
+      });
+    }
+  }
+
+  /* ----- 주기 링 -----
+     1일째가 12시, 시계방향. 끝이 둥근 만큼 안쪽으로 줄여 그려야 날짜 칸에 딱 맞고
+     옆 구간과도 겹치지 않는다 */
+  var RING_R = 90, RING_W = 15, ringNow = null;
+  function ringShape(stats) {
+    if (!stats || !stats.avgCycle) return null;
+    var last = stats.episodes[stats.episodes.length - 1], len = stats.avgCycle;
+    var ov = diffDays(stats.lastStart, stats.ovulation) + 1, f0 = Math.max(1, ov - 5);
+    return {
+      len: len,
+      per: Math.min(len, diffDays(last.start, last.end) + 1),
+      ov: Math.max(1, ov),
+      f0: f0,
+      fn: Math.max(0, ov + 1 - f0 + 1),
+      day: Math.max(0.5, Math.min(len, diffDays(stats.lastStart, todayKey()) + 0.5)) // 오늘 칸의 한가운데
+    };
+  }
+  function paintRing(s, upto) { // upto일째까지만 채운 모습
+    var box = app.querySelector('.cring');
+    if (!box) return false;
+    var round = 2 * Math.PI * RING_R, day = Math.min(upto, s.day);
+    function arc(cls, from, n) {
+      var el = box.querySelector(cls), full = Math.max(0, Math.min(n, upto - from + 1)) / s.len * round;
+      var w = Math.min(RING_W, full); // 처음엔 작은 점에서 자라난다
+      el.setAttribute('stroke-width', w.toFixed(2));
+      el.setAttribute('stroke-dasharray', Math.max(0.01, full - w).toFixed(2) + ' ' + (round * 2).toFixed(2));
+      el.setAttribute('stroke-dashoffset', (-((from - 1) / s.len * round + w / 2)).toFixed(2));
+    }
+    arc('.a-pass', 1, day);
+    arc('.a-fer', s.f0, s.fn);
+    arc('.a-ovu', s.ov, 1);
+    arc('.a-per', 1, s.per);
+    box.querySelector('.now').setAttribute('transform', 'rotate(' + (day / s.len * 360).toFixed(2) + ' 100 100)');
+  }
+
+  // 링 가운데 글자 — 아래 칸(다음 생리·배란·가임기)에서 고른 것
+  function ringTextHtml(stats) {
+    var f = state.cycFocus, t = todayKey(), k, v, s;
+    function num(n, unit) { return '<span data-num>' + n + '</span>' + (unit ? '<small>' + unit + '</small>' : ''); }
+    if (f === 'ovu') {
+      var o = diffDays(t, stats.ovulation);
+      k = '배란 예정일'; s = esc(dayLabel(stats.ovulation));
+      v = o > 0 ? 'D-' + num(o) : (o === 0 ? '오늘' : num(-o, '일 지남'));
+    } else if (f === 'fer') {
+      var a = diffDays(t, stats.fertileStart), b = diffDays(t, stats.fertileEnd);
+      k = '가임기'; s = spanLabel(stats.fertileStart, stats.fertileEnd);
+      v = a > 0 ? 'D-' + num(a) : (b > 0 ? num(b, '일 남음') : (b === 0 ? '<small>오늘까지</small>' : num(-b, '일 지남')));
+    } else {
+      var d = diffDays(t, stats.nextStart);
+      k = d >= 0 ? '다음 생리까지' : '예정일에서'; s = '주기 ' + (diffDays(stats.lastStart, t) + 1) + '일째';
+      v = d > 0 ? num(d, '일') : (d === 0 ? '오늘' : num(-d, '일 지남'));
+    }
+    return '<div class="cring-c" data-k="cc:' + f + '"><div class="c-k">' + k + '</div><div class="c-v">' + v + '</div><div class="c-s">' + s + '</div></div>';
+  }
+  function spanLabel(a, b) { // '12월 20일~26일' — 달이 바뀌면 뒤쪽에도 달을 붙인다
+    return mdLabel(a) + '~' + (a.slice(0, 7) === b.slice(0, 7) ? Number(b.slice(8)) + '일' : mdLabel(b));
+  }
+
   function renderPeriod() {
     app.className = 'no-nav';
     var stats = cycleStats();
     var eps = stats ? stats.episodes : [];
     var tk = todayKey();
+    ringNow = ringShape(stats);
 
     var html =
       '<div class="back-head">' +
@@ -2223,52 +2764,49 @@
       '</div>';
 
     // 예측 요약
-    if (stats && stats.avgCycle) {
-      var dd = diffDays(tk, stats.nextStart);
-      var ddLabel = dd > 0 ? 'D-' + dd : (dd === 0 ? '오늘' : dd * -1 + '일 지남');
-      var ovDd = diffDays(tk, stats.ovulation);
-      var ovLabel = ovDd > 0 ? 'D-' + ovDd : (ovDd === 0 ? '오늘' : ovDd * -1 + '일 지남');
-      var stripPrefix = function (key) {
-        return esc(fmtKeyShort(key).replace(' · 오늘', '').replace(/^\d+월 /, function (m) { return m; }));
+    if (ringNow) {
+      var tile = function (key, cls, name, val) {
+        return '<button class="' + cls + (state.cycFocus === key ? ' on' : '') + '" data-focus="' + key + '">' +
+          '<span class="t-k"><i></i>' + name + '</span><span class="t-v">' + val + '</span></button>';
       };
       html +=
-        '<div class="card">' +
-          '<div class="detail-stats">' +
-            '<div class="ds-item"><div class="ds-num">' + stats.avgCycle + '일</div><div class="ds-label">' +
-              (stats.estimated ? '설정 주기' : '평균 주기') + '</div></div>' +
-            '<div class="ds-item"><div class="ds-num">' + stats.avgLen + '일</div><div class="ds-label">' +
-              (stats.estimated ? '설정 기간' : '평균 기간') + '</div></div>' +
+        '<div class="card cyc-card" data-k="cyc">' +
+          '<div class="cring f-' + state.cycFocus + '" data-k="cr">' +
+            '<svg viewBox="0 0 200 200" aria-hidden="true"><g transform="rotate(-90 100 100)">' +
+              '<circle class="a-track" cx="100" cy="100" r="' + RING_R + '" stroke-width="' + RING_W + '"/>' +
+              ['pass', 'fer', 'ovu', 'per'].map(function (c) {
+                return '<circle class="arc a-' + c + '" cx="100" cy="100" r="' + RING_R + '"/>';
+              }).join('') +
+              '<g class="now"><circle cx="' + (100 + RING_R) + '" cy="100" r="10"/></g>' +
+            '</g></svg>' + ringTextHtml(stats) +
           '</div>' +
-          '<div class="ovul-box">' +
-            '<div class="ovul-row"><span class="ovul-dot np"></span><span class="ovul-label">다음 예정일</span>' +
-              '<b>' + stripPrefix(stats.nextStart) + '</b><span class="ovul-dd">' + ddLabel + '</span></div>' +
-            '<div class="ovul-row"><span class="ovul-dot ov"></span><span class="ovul-label">배란 예정일</span>' +
-              '<b>' + stripPrefix(stats.ovulation) + '</b><span class="ovul-dd">' + ovLabel + '</span></div>' +
-            '<div class="ovul-row"><span class="ovul-dot fe"></span><span class="ovul-label">가임기</span>' +
-              '<b>' + stripPrefix(stats.fertileStart) + ' ~ ' + stripPrefix(stats.fertileEnd) + '</b></div>' +
+          '<div class="tri">' +
+            tile('per', 'per', '다음 생리', mdLabel(stats.nextStart)) +
+            tile('ovu', 'ovu', '배란 예정', mdLabel(stats.ovulation)) +
+            tile('fer', 'fer', '가임기', spanLabel(stats.fertileStart, stats.fertileEnd)) +
           '</div>' +
-          '<p class="ovul-note">' +
+          '<p class="cyc-note">' +
             (stats.estimated
-              ? '기록이 한 번뿐이라 <b>설정한 주기 ' + stats.avgCycle + '일</b>로 계산한 예상이에요. ' +
-                '다음 생리를 기록하면 실제 간격으로 바뀝니다.'
-              : '최근 기록 평균으로 계산한 <b>예측</b>이에요.') +
-            ' 배란·가임기는 추정치이니 피임·임신 계획의 근거로 삼지 마세요.</p>' +
+              ? '기록이 한 번뿐이라 설정한 주기 ' + stats.avgCycle + '일로 계산했어요. 다음 생리를 기록하면 실제 간격으로 바뀝니다. '
+              : '최근 기록 평균으로 계산한 추정치예요. ') +
+            '피임·임신 계획의 근거로 쓰지 마세요.</p>' +
         '</div>';
     } else {
       html +=
-        '<div class="cycle-info"><span class="dot"></span>생리를 한 번 기록하면 다음 예정일을 계산해요</div>';
+        '<div class="cycle-info" data-k="cyc0"><span class="dot"></span>생리를 한 번 기록하면 다음 예정일을 계산해요</div>';
     }
 
     // 기록 추가/수정 — 시작일 + 기간(일)만 입력, 종료일은 자동 계산
     var editing = !!state.periodEdit;
     var curKind = editing ? (state.periodEdit.kind || 'period') : 'period';
+    html += '<div class="p-slot" data-k="ps" data-size="h">';
     if (state.periodAdd || editing) {
       var lenSum = 0; eps.forEach(function (e) { lenSum += diffDays(e.start, e.end) + 1; });
       var defaultLen = eps.length ? Math.max(1, Math.round(lenSum / eps.length)) : 5;
       var startVal = editing ? state.periodEdit.start : tk;
       var lenVal = editing ? (diffDays(state.periodEdit.start, state.periodEdit.end) + 1) : defaultLen;
       html +=
-        '<div class="card">' +
+        '<div class="card" id="p-form" data-k="pf:' + (editing ? state.periodEdit.start : 'new') + '">' +
           '<div class="form-field"><label>기록 종류</label>' +
             '<div class="seg p-kind-seg" id="p-kind">' +
               '<button type="button" data-kind="period" class="' + (curKind === 'period' ? 'active' : '') + '">생리</button>' +
@@ -2289,19 +2827,38 @@
           '</div>' +
         '</div>';
     } else {
-      html += '<button class="pill-btn secondary" id="p-add">+ 지난 기록 추가 (생리·부정출혈)</button>';
+      html += '<button class="pill-btn secondary" id="p-add" data-k="pa" data-in="fade">+ 지난 기록 추가 (생리·부정출혈)</button>';
     }
+    html += '</div>';
 
-    // 기록 목록 — 생리(예측 대상) + 부정출혈(별도)을 합쳐 최근순. 박스당 하나, 밀면 수정·삭제
-    var rows = [];
+    // 기록 목록 — 생리(예측 대상) + 부정출혈(별도)을 합쳐 최근순. 밀거나 누르면 수정·삭제
+    var spots = spottingEpisodes(), rows = [], cycles = [];
+    eps.forEach(function (ep, i) { if (eps[i + 1]) cycles.push(diffDays(ep.start, eps[i + 1].start)); });
+    // 막대 눈금: 가장 긴 주기를 끝까지. 몇 달 비운 기록 하나 때문에 나머지가 짧아지지 않게 45일에서 자른다
+    var scale = Math.max.apply(null, cycles.map(function (n) { return Math.min(n, 45); }).concat(stats ? [stats.avgCycle] : [28]));
+    function pct(n) { return Math.max(0, Math.min(100, n / scale * 100)).toFixed(2) + '%'; }
     eps.forEach(function (ep, i) {
-      var len = diffDays(ep.start, ep.end) + 1;
-      var cycleTxt = i > 0 ? '주기 ' + diffDays(eps[i - 1].start, ep.start) + '일' : '';
-      rows.push({ kind: 'period', start: ep.start, end: ep.end, meta: len + '일간' + (cycleTxt ? ' · ' + cycleTxt : '') });
+      var next = eps[i + 1], days = diffDays(ep.start, ep.end) + 1, passed = diffDays(ep.start, tk) + 1;
+      var len = next ? diffDays(ep.start, next.start) : passed;
+      var marks = spots.filter(function (s) { return s.start > ep.start && (!next || s.start < next.start) && diffDays(ep.start, s.start) < scale; });
+      rows.push({
+        kind: 'period', start: ep.start, end: ep.end,
+        html: '<div class="rec-t"><b>' + esc(dayLabel(ep.start)) + '</b><span class="ep-badge period">' + days + '일간</span>' +
+            (next ? '<span class="rec-len"><b>' + len + '</b>일 주기</span>'
+              : (passed <= 60 ? '<span class="rec-len">지금 <b>' + passed + '</b>일째</span>' : '')) + '</div>' +
+          '<div class="cbar"><i class="c-len" data-ink="cl:' + ep.start + '" data-ink-w style="width:' + pct(Math.max(len, days)) + '"></i>' +
+            '<i class="c-per" data-ink="cp:' + ep.start + '" data-ink-w style="width:' + pct(days) + '"></i>' +
+            marks.map(function (s) {
+              return '<i class="c-spot" style="left:' + pct(diffDays(ep.start, s.start)) + ';width:' + pct(diffDays(s.start, s.end) + 1) + '"></i>';
+            }).join('') + '</div>'
+      });
     });
-    spottingEpisodes().forEach(function (ep) {
-      var len = diffDays(ep.start, ep.end) + 1;
-      rows.push({ kind: 'spotting', start: ep.start, end: ep.end, meta: len + '일간' });
+    spots.forEach(function (ep) {
+      rows.push({
+        kind: 'spotting', start: ep.start, end: ep.end,
+        html: '<div class="rec-t"><b>' + esc(dayLabel(ep.start)) + '</b><span class="ep-badge spotting">부정출혈</span>' +
+          '<span class="rec-len">' + (diffDays(ep.start, ep.end) + 1) + '일간</span></div>'
+      });
     });
     rows.sort(function (a, b) { return a.start < b.start ? 1 : (a.start > b.start ? -1 : 0); });
 
@@ -2311,55 +2868,66 @@
     var filter = state.periodFilter || 'all';
     var shown = filter === 'all' ? rows : rows.filter(function (r) { return r.kind === filter; });
 
-    html += '<h2 class="section-title">기록 (' + shown.length + '개)</h2>';
+    var sum = '';
+    if (ringNow) {
+      var lo = Math.min.apply(null, cycles.slice(-6)), hi = Math.max.apply(null, cycles.slice(-6));
+      sum = (stats.estimated ? '설정' : '평균') + ' ' + stats.avgCycle + '일 주기' +
+        (!stats.estimated && lo !== hi ? '(' + lo + '~' + hi + ')' : '') + ' · ' + stats.avgLen + '일간';
+    }
+    html += '<div class="rec-head" data-k="rh"><b>기록</b>' +
+      (sum ? '<span class="rec-sum" data-k="rs:' + sum + '" data-in="fade">' + sum + '</span>' : '') + '</div>';
     if (rows.length) {
       var fBtn = function (key, label, n, cls) {
         return '<button class="pf-chip' + (cls ? ' ' + cls : '') + (filter === key ? ' active' : '') +
-          '" data-pfilter="' + key + '">' + label + '<span class="pf-n">' + n + '</span></button>';
+          '" data-pfilter="' + key + '" data-ink="pf:' + key + '">' + label + '<span class="pf-n" data-ink="pn:' + key + '">' + n + '</span></button>';
       };
-      html += '<div class="pf-row">' +
+      html += '<div class="pf-row" data-k="pfr">' +
         fBtn('all', '전체', rows.length, '') +
         fBtn('period', '생리', nPeriod, 'period') +
         fBtn('spotting', '부정출혈', nSpot, 'spot') +
       '</div>';
     }
     if (!rows.length) {
-      html += '<div class="empty">아직 기록이 없어요.<br>달력에서 날짜를 누르거나 위 버튼으로 추가해 주세요.</div>';
-    } else if (!shown.length) {
-      html += '<div class="empty">' + (filter === 'spotting' ? '부정출혈' : '생리') + ' 기록이 아직 없어요.</div>';
+      html += '<div class="empty" data-k="pe">아직 기록이 없어요.<br>달력에서 날짜를 누르거나 위 버튼으로 추가해 주세요.</div>';
     } else {
-      shown.forEach(function (r) {
-        var startLabel = esc(fmtKeyShort(r.start).replace(' · 오늘', ''));
-        var badge = r.kind === 'spotting'
-          ? '<span class="ep-badge spotting">부정출혈</span>'
-          : '<span class="ep-badge period">생리</span>';
+      html += '<div class="card rec-card" data-k="rc" data-size="h">' + (shown.map(function (r) {
         var key = r.kind + '|' + r.start + '|' + r.end;
-        html +=
-          '<div class="swipe-wrap ep-wrap">' +
-            '<div class="ep-actions">' +
-              '<button class="ep-act edit" data-ep-edit="' + key + '">수정</button>' +
-              '<button class="ep-act del" data-ep-del="' + key + '">삭제</button>' +
+        return '<div class="swipe-wrap row-swipe rec-wrap" data-k="r:' + r.kind + r.start + '">' +
+            '<div class="swipe-actions">' +
+              '<button class="sw-act edit" data-ep-edit="' + key + '">수정</button>' +
+              '<button class="sw-act del" data-ep-del="' + key + '">삭제</button>' +
             '</div>' +
-            '<section class="card ep-card swipe-content" role="button" tabindex="0">' +
-              '<div class="ep-main">' +
-                '<div class="ep-range">' + startLabel + ' ' + badge + '</div>' +
-                '<div class="ep-meta">' + r.meta + '</div>' +
-              '</div>' +
-              '<span class="d-swipe-hint">' + ICON.chevronL + '</span>' +
-            '</section>' +
+            '<div class="rec swipe-content" role="button" tabindex="0">' + r.html + '</div>' +
           '</div>';
-      });
+      }).join('') || '<div class="empty" data-k="re">' + (filter === 'spotting' ? '부정출혈' : '생리') + ' 기록이 아직 없어요.</div>') + '</div>';
     }
 
     app.innerHTML = html;
+    if (ringNow) paintRing(ringNow, ringNow.len);
 
     document.getElementById('back').addEventListener('click', function () { go('calendar'); });
+
+    // 링에서 무엇을 볼지 — 링을 다시 그리지 않고 색과 가운데 글자만 바꾼다
+    app.querySelectorAll('[data-focus]').forEach(function (b) {
+      b.addEventListener('click', function () {
+        var f = b.getAttribute('data-focus');
+        if (state.cycFocus === f) return;
+        state.cycFocus = f;
+        glide(function () {
+          var ring = app.querySelector('.cring');
+          ring.className = 'cring f-' + f;
+          ring.querySelector('.cring-c').remove();
+          ring.insertAdjacentHTML('beforeend', ringTextHtml(stats));
+          app.querySelectorAll('[data-focus]').forEach(function (x) { x.classList.toggle('on', x === b); });
+        });
+      });
+    });
 
     // 기록 종류 필터 (전체/생리/부정출혈) — 보기만 바꿈, 데이터엔 영향 없음
     [].forEach.call(app.querySelectorAll('[data-pfilter]'), function (b) {
       b.addEventListener('click', function () {
         state.periodFilter = b.getAttribute('data-pfilter');
-        renderPeriod();
+        redrawPeriod();
       });
     });
 
@@ -2367,7 +2935,8 @@
     if (addBtn) {
       addBtn.addEventListener('click', function () {
         state.periodAdd = true; state.periodEdit = null;
-        renderPeriod();
+        redrawPeriod();
+        follow(document.getElementById('p-form'));
       });
     }
     var saveBtn = document.getElementById('p-save');
@@ -2382,7 +2951,7 @@
       };
       var updatePreview = function () {
         var e = calcEnd();
-        prevEl.textContent = e ? '종료일 ' + fmtKeyShort(e).replace(' · 오늘', '') : '';
+        prevEl.textContent = e ? '종료일 ' + dayLabel(e) : '';
       };
       updatePreview();
       startEl.addEventListener('change', updatePreview);
@@ -2398,7 +2967,7 @@
       });
       document.getElementById('p-cancel').addEventListener('click', function () {
         state.periodAdd = false; state.periodEdit = null;
-        renderPeriod();
+        redrawPeriod();
       });
       saveBtn.addEventListener('click', function () {
         var start = startEl.value;
@@ -2419,19 +2988,17 @@
         if (curKind === 'spotting') addSpottingRange(start, end);
         else addPeriodRange(start, end);
         state.periodAdd = false; state.periodEdit = null;
-        renderPeriod();
+        redrawPeriod();
       });
     }
-    // 밀면 카드 뒤에서 수정·삭제 버튼이 함께 드러남 (홈 카드식 스와이프)
-    app.querySelectorAll('.ep-wrap').forEach(function (wrap) {
-      attachSwipe(wrap, 152, null, false);
-    });
+    bindRowSwipe(app);
     app.querySelectorAll('[data-ep-edit]').forEach(function (btn) {
       btn.addEventListener('click', function () {
         var p = btn.getAttribute('data-ep-edit').split('|'); // kind|start|end
         state.periodEdit = { kind: p[0], start: p[1], end: p[2] };
         state.periodAdd = false;
-        renderPeriod();
+        redrawPeriod();
+        follow(document.getElementById('p-form'));
       });
     });
     app.querySelectorAll('[data-ep-del]').forEach(function (btn) {
@@ -2442,8 +3009,28 @@
           if (p[0] === 'spotting') removeSpottingRange(p[1], p[2]);
           else removePeriodRange(p[1], p[2]);
           state.periodEdit = null;
-          renderPeriod();
+          redrawPeriod();
         }
+      });
+    });
+  }
+
+  function periodIn() {
+    var s = ringNow;
+    if (s) {
+      var num = app.querySelector('.cring-c [data-num]'), to = num ? Number(num.textContent) : 0;
+      var from = Math.max(to, s.len);
+      tween(1350, function (e) {
+        if (num && num.isConnected) num.textContent = Math.round(from + (to - from) * e);
+        return ringNow === s ? paintRing(s, s.len * e) : false;
+      });
+    }
+    app.querySelectorAll('.rec-wrap').forEach(function (row, i) {
+      row.querySelectorAll('.c-len, .c-per').forEach(function (bar, j) {
+        run(bar, [{ offset: 0, width: '16px' }], { duration: 860, delay: 420 + Math.min(i, 8) * 60 + j * 70 });
+      });
+      row.querySelectorAll('.c-spot').forEach(function (dot) {
+        run(dot, [{ offset: 0, transform: 'scale(0)' }], { duration: 560, delay: 880 + Math.min(i, 8) * 60, easing: BOUNCE });
       });
     });
   }
