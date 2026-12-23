@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#E26B62"/>
+      <stop offset="1" stop-color="#CA4F48"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#bg)"/>
+  <!-- 두 톤 캡슐 (대각선) -->
+  <g transform="rotate(-45 256 256)">
+    <rect x="69" y="162.5" width="374" height="187" rx="93.5" fill="#FFFFFF"/>
+    <path d="M256 162.5H162.5a93.5 93.5 0 0 0 0 187H256Z" fill="#F6C8C4"/>
+  </g>
+  <!-- 윗칸의 체크 = 먹었어요 -->
+  <path d="M274 195.8L305.7 226.6L362 163.2" fill="none" stroke="#D65B54" stroke-width="25" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

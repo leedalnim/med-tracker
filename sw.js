@@ -1,5 +1,5 @@
 /* 복약 트래커 서비스워커 — 오프라인 캐싱 */
-var CACHE_NAME = 'med-tracker-v128';
+var CACHE_NAME = 'med-tracker-v129';
 var ASSETS = [
   './',
   './index.html',
@@ -7,10 +7,10 @@ var ASSETS = [
   './app.js',
   './manifest.json',
   './fonts/PretendardVariable.woff2',
-  './icons/icon.svg',
-  './icons/icon-192.png',
-  './icons/icon-512.png',
-  './icons/icon-maskable-512.png'
+  './icons/pill-check.svg',
+  './icons/pill-check-180.png',
+  './icons/pill-check-192.png',
+  './icons/pill-check-512.png'
 ];
 
 self.addEventListener('install', function (event) {
@@ -46,8 +46,8 @@ self.addEventListener('push', function (event) {
   event.waitUntil(
     self.registration.showNotification(title, {
       body: data.body || '복용할 시간이에요',
-      icon: './icons/icon-192.png',
-      badge: './icons/icon-192.png',
+      icon: './icons/pill-check-192.png',
+      badge: './icons/pill-check-192.png',
       tag: data.tag || 'med-dose',
       renotify: true,
       // tag에 약 id가 들어온다 — 눌렀을 때 그 약 화면으로 바로 보내려고 같이 넘긴다
